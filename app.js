@@ -7,7 +7,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "v64";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
+const APP_VERSION = "v65";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
 const AXES = ["季節", "採集方法", "地点", "その他"];
 const COLS = ["和名", "個体数", "採集方法", "地点", "その他", "季節", "備考", "採集日"];
 const $ = (s) => document.querySelector(s);
@@ -324,11 +324,15 @@ async function chikaku() {
   } catch (e) { toast(e.message || "位置を取れませんでした", 4500); }
   btn.disabled = false;
 }
+let lastHits = "";                                 // 前に出した候補の鍵（同じなら作り直さない）
 function search() {
   const raw = $("#q").value.trim();
   const hits = $("#hits");
-  hits.innerHTML = "";
-  if (!raw || !S.bundle) { hits.hidden = true; return; }
+  if (!raw || !S.bundle) { hits.hidden = true; hits.replaceChildren(); lastHits = ""; return; }
+  const hkey = [raw, S.masterBit, (S.ken || []).join(","), S.chika ? S.chika.size : 0].join("|");
+  if (hkey === lastHits && !hits.hidden) return;   // 字も条件も前と同じ（変換の確定・矢印の移動など）
+  lastHits = hkey;
+  const frag = document.createDocumentFragment();  // 組み立ててから 1 回で入れ替える（祝 2026-12-07）
   buildOlds();                                     // 裏で作り終わる前に打ったときだけ ここで作る
   const q = skey(raw), ql = raw.toLowerCase();
   // 先頭一致 → 部分一致 → 学名の先頭一致 の順。その中では 点数（県の点 ＋ 採用回数の点）の高い順、同点なら五十音順。
@@ -364,7 +368,7 @@ function search() {
   }
   const extra = [...oldOf.keys()].filter((sp) => !list.includes(sp));
   if (!list.length && !extra.length) {
-    hits.append(el("li", { class: "none" }, "候補がありません。綴りを変えるか、設定でマスタを切り替えてください"));
+    frag.append(el("li", { class: "none" }, "候補がありません。綴りを変えるか、設定でマスタを切り替えてください"));
   }
   const picks = S.bundle.picks || {}, dist = S.bundle.dist || {}, notes = S.bundle.notes || {};
   for (const sp of [...list, ...extra]) {
@@ -401,8 +405,9 @@ function search() {
       const on = S.oldNames.get(sp[0]);
       if (on) sub.append(el("span", { class: "dist old" }, "旧名: " + on.slice(0, 3).join("、") + (on.length > 3 ? " ほか" : "")));
     }
-    hits.append(el("li", { onclick: () => (picks[sp[0]] ? openPick(sp) : addSpecies(sp)) }, ja, sub));
+    frag.append(el("li", { onclick: () => (picks[sp[0]] ? openPick(sp) : addSpecies(sp)) }, ja, sub));
   }
+  hits.replaceChildren(frag);
   hits.hidden = false;
 }
 // 季節の割合（水国の調査で 春 3〜5・夏 6〜8・秋 9〜11・冬 12〜2 月の記録の割合 %。業務ファイルの kisetsu）。
@@ -473,6 +478,7 @@ async function addSpecies(sp, n = 1) {         // n: 地図の記録から数え
   S.usage[sp[0]] = (S.usage[sp[0]] || 0) + 1;      // 採用回数（候補の並びに使う）
   kvSet("usage", S.usage);
   const key = curKey();
+  let touched = null;
   // 同じ組み合わせに同じ種があれば、書き出し済みでもその記録に +1（変更したので未書き出しに戻る）
   const same = mine().find((r) => r.和名 === sp[0] && comboKey(r) === key);
   if (same) {
@@ -481,17 +487,19 @@ async function addSpecies(sp, n = 1) {         // n: 地図の記録から数え
     same.exported = 0;
     await putRecord(same);
     toast(`${sp[0]} を +${n}（${same.個体数}）`);
+    touched = same;
   } else {
     const rec = { 業務: S.bundle.case, 和名: sp[0], 個体数: n, 採集方法: S.axes["採集方法"], 地点: S.axes["地点"],
       その他: S.axes["その他"] || "", 季節: S.axes["季節"], 備考: "", 採集日: today(),
       created: Date.now(), updated: Date.now(), exported: 0 };
     rec.id = await putRecord(rec);
     S.records.push(rec);
+    touched = rec;
     toast(shortMarks(sp) ? `${sp[0]} を追加（重要種など。📍で地図に記録できます）` : `${sp[0]} を追加`);
   }
   $("#q").value = "";
   $("#hits").hidden = true;
-  renderList();
+  renderOne(touched);
   $("#q").focus();
   return true;
 }
@@ -556,7 +564,7 @@ async function fromGenchi() {
 // ---------------------------------------------------------------- 一覧
 function renderList() {
   const tb = $("#tbl tbody");
-  tb.innerHTML = "";
+  const frag = document.createDocumentFragment();  // 組み立ててから 1 回で入れ替える（画面の部品が変わる回数を減らす。支援の働きが入った Chrome が落ちにくい。祝 2026-12-07）
   const key = curKey();
   // 組み合わせの一覧は書き出し済みも見せる（読み込んだ記録や前日の記録に足せるように）。
   // 「すべての未書き出し」は文字どおり未書き出しだけ。
@@ -566,7 +574,13 @@ function renderList() {
   $("#list-title").textContent = S.showAll ? `未書き出し（${rows.length}）` : `今の地点（${rows.length}）`;
   $("#tog-all").textContent = S.showAll ? "今の地点" : "未書き出し";
   $("#empty").hidden = rows.length > 0;
-  for (const r of rows) {
+  for (const r of rows) frag.append(rowOf(r));
+  tb.replaceChildren(frag);
+  updateCounts();
+}
+// 記録の 1 行（renderList と renderOne が使う）
+function rowOf(r) {
+  {
     const ctr = el("div", { class: "ctr" },
       el("button", { onclick: () => bump(r, -1), "aria-label": "減らす" }, "−"),
       el("input", { value: r.個体数, inputmode: "numeric", onchange: (e) => setCount(r, e.target.value) }),
@@ -599,8 +613,20 @@ function renderList() {
     name.insertBefore(ms, name.lastChild); ms.append(pin, bi);
     if (r.exported) name.insertBefore(el("span", { class: "pill", title: "書き出し済み。変えると未書き出しに戻ります" }, "済"), name.lastChild);
     // ゴミ箱は置かない（誤タップで消えるのを避ける）。消したいときは − で 0 にする。0 の記録は Excel に出ない
-    tb.append(el("tr", { class: (parseInt(r.個体数, 10) || 0) > 0 ? "" : "zero", "data-wa": r.和名 }, name, memo, el("td", { class: "num" }, ctr)));
+    return el("tr", { class: (parseInt(r.個体数, 10) || 0) > 0 ? "" : "zero", "data-wa": r.和名, "data-id": r.id }, name, memo, el("td", { class: "num" }, ctr));
   }
+}
+// 1 件だけ足した・数を変えたときは その行だけを入れ替える（一覧を全部作り直さない。支援の働きが入った Chrome が落ちにくい。祝 2026-12-07）。
+// 並びが動く形（未書き出しの一覧・最近を上に）と 今の組み合わせでない記録は 全部を作り直す
+function renderOne(r) {
+  const tb = $("#tbl tbody");
+  if (!r || S.showAll || S.recentTop || comboKey(r) !== curKey()) return renderList();
+  const old = tb.querySelector(`tr[data-id="${r.id}"]`);
+  const tr = rowOf(r);
+  if (old) old.replaceWith(tr); else tb.prepend(tr);   // 新しい記録は いちばん上（入れた順の逆）
+  const n = tb.querySelectorAll("tr[data-id]").length;
+  $("#list-title").textContent = `今の地点（${n}）`;
+  $("#empty").hidden = n > 0;
   updateCounts();
 }
 // 備考を その行の下で直す。Enter か「残す」で保存、もう一度「備」で閉じる
@@ -642,7 +668,7 @@ async function setCount(r, v) {
   const n = Math.max(0, parseInt(v, 10) || 0);
   r.個体数 = n; r.updated = Date.now(); r.exported = 0;
   await putRecord(r);
-  renderList();
+  renderOne(r);
 }
 function openEdit(r) {
   S.editing = r;
