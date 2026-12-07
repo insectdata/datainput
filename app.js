@@ -1,19 +1,19 @@
 /* 昆虫調査 入力アプリ
  * 外部ライブラリなし。データは端末の IndexedDB に置く。
  *   bundle  … PCで作った スマホ用ファイル（<業務名>スマホ用.json.gz か .json。業務の調査設定、和名の索引）
- *   records … 入力した記録（7列＋採集日、書き出し済みフラグ）
+ *   records … 入力した記録（7列、書き出し済みフラグ。入力した日は書かない。祝 2026-12-07）
  * 書き出しは xlsx（zip を自前で組む。圧縮なし）。
  */
 (() => {
 "use strict";
 
-const APP_VERSION = "v66";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
+const APP_VERSION = "v67";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
 const AXES = ["季節", "採集方法", "地点", "その他"];
-const COLS = ["和名", "個体数", "採集方法", "地点", "その他", "季節", "備考", "採集日"];
+const COLS = ["和名", "個体数", "採集方法", "地点", "その他", "季節", "備考"];   // 採集日（入力した日）の列は書かない（祝 2026-12-07）
 // 業務の新しい形（業務ファイルに form="新しい形"。祝 2026-12-07）: 8 欄。区分は自由に書いて 前の値から選ぶ（組み合わせで絞らない）
 const NF = () => !!(S.bundle && S.bundle.form === "新しい形");
 const NF_AX = [["季節", "季節"], ["大区分", "採集方法"], ["中区分", "地点"], ["小区分", "その他"], ["集計しない区分", "集計しない区分"]];   // [区分, 記録の欄]
-const NF_COLS = ["和名", "個体数", "季節", "大区分", "中区分", "小区分", "集計しない区分", "備考", "採集日"];
+const NF_COLS = ["和名", "個体数", "季節", "大区分", "中区分", "小区分", "集計しない区分", "備考"];
 const kName = (k) => ((S.bundle && S.bundle.kubunNames) || {})[k] || k;
 const $ = (s) => document.querySelector(s);
 const el = (t, attrs = {}, ...kids) => {
@@ -81,7 +81,6 @@ const S = {
   editing: null,
   ima: null, chika: new Map(),   // 📍近く: 今いる所・和名 → [きょり km, 地区名]
 };
-const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 const stamp = () => { const d = new Date(); const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`; };
 let toastTimer = null;
 function toast(msg, ms = 2200) { const t = $("#toast"); t.textContent = msg; t.classList.add("on"); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("on"), ms); }
@@ -572,7 +571,7 @@ async function addSpecies(sp, n = 1) {         // n: 地図の記録から数え
     touched = same;
   } else {
     const rec = { 業務: S.bundle.case, 和名: sp[0], 個体数: n, 採集方法: S.axes["採集方法"], 地点: S.axes["地点"],
-      その他: S.axes["その他"] || "", 季節: S.axes["季節"], 備考: "", 採集日: today(),
+      その他: S.axes["その他"] || "", 季節: S.axes["季節"], 備考: "",
       ...(NF() ? { 集計しない区分: S.axes["集計しない区分"] || "" } : {}),
       created: Date.now(), updated: Date.now(), exported: 0 };
     rec.id = await putRecord(rec);
@@ -798,8 +797,8 @@ function buildXlsx(rows) {
   let sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="30" customWidth="1"/><col min="3" max="6" width="12" customWidth="1"/><col min="7" max="7" width="28" customWidth="1"/><col min="8" max="8" width="12" customWidth="1"/></cols><sheetData>`;
   sheet += `<row r="1">` + (NF() ? NF_COLS : COLS).map((h, i) => cell(1, i, h)).join("") + `</row>`;
   rows.forEach((r, i) => {
-    const vals = NF() ? [r.和名, parseInt(r.個体数, 10) || 0, r.季節, r.採集方法, r.地点, r.その他, r.集計しない区分 || "", r.備考, r.採集日]
-      : [r.和名, parseInt(r.個体数, 10) || 0, r.採集方法, r.地点, r.その他, r.季節, r.備考, r.採集日];
+    const vals = NF() ? [r.和名, parseInt(r.個体数, 10) || 0, r.季節, r.採集方法, r.地点, r.その他, r.集計しない区分 || "", r.備考]
+      : [r.和名, parseInt(r.個体数, 10) || 0, r.採集方法, r.地点, r.その他, r.季節, r.備考];
     sheet += `<row r="${i + 2}">` + vals.map((v, c) => cell(i + 2, c, v)).join("") + `</row>`;
   });
   sheet += `</sheetData></worksheet>`;
@@ -923,8 +922,8 @@ async function importFile(file) {
   }
   if (!map) { toast("「和名」と「個体数」の見出しが見つかりません"); return; }
   const g = (r, k) => (map[k] ? (r[map[k]] || "") : "");
-  // 同じ 種名・季節・方法・地点・その他・採集日 の記録が端末にあれば、ファイルの値で上書き（最新を採用）
-  const keyOf = (r) => [r.和名, r.採集方法, r.地点, r.その他, r.季節, r.採集日].join("|");
+  // 同じ 種名・季節・方法・地点・その他 の記録が端末にあれば、ファイルの値で上書き（最新を採用）
+  const keyOf = (r) => [r.和名, r.採集方法, r.地点, r.その他, r.季節].join("|");
   const have = new Map(mine().map((r) => [keyOf(r), r]));
   let added = 0, dup = 0, updated = 0, odd = 0;
   const now = Date.now();
@@ -935,7 +934,7 @@ async function importFile(file) {
     let n = parseInt(q, 10);
     if (isNaN(n)) { const ds = (q.match(/\d+/g) || []).map(Number); n = ds.length ? ds.reduce((a, b) => a + b, 0) : 1; }
     const rec = { 業務: S.bundle.case, 和名: name, 個体数: n, 採集方法: g(r, "採集方法"), 地点: g(r, "地点"),
-      その他: g(r, "その他"), 季節: g(r, "季節"), 備考: g(r, "備考"), 採集日: g(r, "採集日") || today(),
+      その他: g(r, "その他"), 季節: g(r, "季節"), 備考: g(r, "備考"),
       created: now + i, updated: now + i, exported: now };
     const key = keyOf(rec), ex = have.get(key);
     if (ex) {
