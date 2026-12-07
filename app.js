@@ -7,9 +7,14 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "v65";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
+const APP_VERSION = "v66";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
 const AXES = ["季節", "採集方法", "地点", "その他"];
 const COLS = ["和名", "個体数", "採集方法", "地点", "その他", "季節", "備考", "採集日"];
+// 業務の新しい形（業務ファイルに form="新しい形"。祝 2026-12-07）: 8 欄。区分は自由に書いて 前の値から選ぶ（組み合わせで絞らない）
+const NF = () => !!(S.bundle && S.bundle.form === "新しい形");
+const NF_AX = [["季節", "季節"], ["大区分", "採集方法"], ["中区分", "地点"], ["小区分", "その他"], ["集計しない区分", "集計しない区分"]];   // [区分, 記録の欄]
+const NF_COLS = ["和名", "個体数", "季節", "大区分", "中区分", "小区分", "集計しない区分", "備考", "採集日"];
+const kName = (k) => ((S.bundle && S.bundle.kubunNames) || {})[k] || k;
 const $ = (s) => document.querySelector(s);
 const el = (t, attrs = {}, ...kids) => {
   const e = document.createElement(t);
@@ -149,6 +154,7 @@ async function applyBundle(b) {
   $("#title").textContent = b.case || "昆虫調査 入力";
   // 前回の調査設定の選択を復元
   S.axes = (await kvGet("axes")) || {};
+  S.vals = (await kvGet("vals:" + (b.case || ""))) || {};   // 新しい形: 業務ごとの覚えた区分の値 {欄: [値]}・消した値 _gone
   await loadGenchi();
   buildAxisSelects();
   renderMasterSelect();
@@ -158,10 +164,14 @@ async function applyBundle(b) {
 function showMain(on) {
   $("#setup").hidden = on;
   for (const id of ["axes-box", "search-box", "list-box", "export-box"]) $("#" + id).hidden = !on;
+  $("#axes-box").hidden = !on || NF();
+  $("#axes-box2").hidden = !on || !NF();
+  $("#btn-move2").hidden = NF();                   // 新しい形は 区分の値の名前を変える で直す
 }
 
 // ---------------------------------------------------------------- 調査設定の項目
 function buildAxisSelects() {
+  if (NF()) return buildAxisInputs();
   const b = S.bundle;
   for (const a of AXES) {
     const sel = $("#ax-" + a);
@@ -240,12 +250,84 @@ function onAxisChange(a) {
   kvSet("axes", S.axes);
   renderList();
 }
+// ---- 新しい形: 区分は 自由に書く欄（前の値を選べる）
+function valsOf(f) {
+  const gone = new Set(((S.vals || {})._gone || {})[f] || []);
+  const out = [];
+  for (const v of [...((S.vals || {})[f] || []), ...((S.bundle.axes || {})[f] || [])]) if (v && !gone.has(v) && !out.includes(v)) out.push(v);
+  return out;
+}
+function remember(f, v) {
+  if (!v) return;
+  S.vals[f] = S.vals[f] || [];
+  const g = (S.vals._gone || {})[f];
+  if (g && g.includes(v)) S.vals._gone[f] = g.filter((x) => x !== v);
+  if (!S.vals[f].includes(v)) { S.vals[f].push(v); kvSet("vals:" + S.bundle.case, S.vals); }
+}
+function buildAxisInputs() {
+  const frag = document.createDocumentFragment();
+  for (const [k, f] of NF_AX) {
+    const id = "dl-" + f;
+    const inp = el("input", { id: "ax2-" + f, list: id, type: "text", placeholder: "書くか選ぶ", autocomplete: "off", enterkeyhint: "done" });
+    inp.value = S.axes[f] || "";
+    inp.onchange = () => { S.axes[f] = oneLine(inp.value); inp.value = S.axes[f]; remember(f, S.axes[f]); kvSet("axes", S.axes); refreshDatalist(f); renderList(); };
+    const dl = el("datalist", { id });
+    for (const v of valsOf(f)) dl.append(el("option", { value: v }));
+    frag.append(el("label", { class: k === "季節" ? "kisetsu" : "" }, kName(k) + (k === "集計しない区分" ? "（集計されません）" : ""), inp, dl));
+  }
+  $("#axes2").replaceChildren(frag);
+}
+function refreshDatalist(f) {
+  const dl = $("#dl-" + f);
+  if (!dl) return;
+  const frag = document.createDocumentFragment();
+  for (const v of valsOf(f)) frag.append(el("option", { value: v }));
+  dl.replaceChildren(frag);
+}
+function openVals() {
+  const frag = document.createDocumentFragment();
+  for (const [k, f] of NF_AX) {
+    const vs = valsOf(f);
+    frag.append(el("h4", {}, kName(k) + (vs.length ? "" : "（まだ値がありません）")));
+    for (const v of vs) {
+      const n = mine().filter((r) => (r[f] || "") === v).length;
+      frag.append(el("div", { class: "valrow" }, el("span", { class: "v" }, `${v}（記録 ${n} 件）`),
+        el("button", { class: "btn sec", onclick: () => renameVal(f, v) }, "名前を変える"),
+        el("button", { class: "btn sec", onclick: () => dropVal(f, v) }, "消す")));
+    }
+  }
+  $("#vals-list").replaceChildren(frag);
+  if (!$("#dlg-vals").open) $("#dlg-vals").showModal();
+}
+async function renameVal(f, v) {
+  const nv = oneLine(prompt(`「${v}」を何に変えますか。この業務の記録で「${v}」と書いた物も まとめて書き換えます。`, v) || "");
+  if (!nv || nv === v) return;
+  let n = 0;
+  for (const r of mine()) if ((r[f] || "") === v) { r[f] = nv; r.updated = Date.now(); r.exported = 0; await putRecord(r); n++; }
+  S.vals[f] = (S.vals[f] || []).filter((x) => x !== v);
+  S.vals._gone = S.vals._gone || {};
+  S.vals._gone[f] = [...new Set([...(S.vals._gone[f] || []), v])];   // 業務ファイルから来た古い名も 一覧に出さない
+  remember(f, nv);
+  kvSet("vals:" + S.bundle.case, S.vals);
+  if (S.axes[f] === v) { S.axes[f] = nv; kvSet("axes", S.axes); }
+  buildAxisInputs(); renderList(); openVals();
+  toast(`「${v}」→「${nv}」（記録 ${n} 件を書き換えました。書き換えた記録は 未書き出しに戻ります）`, 4000);
+}
+function dropVal(f, v) {
+  S.vals[f] = (S.vals[f] || []).filter((x) => x !== v);
+  S.vals._gone = S.vals._gone || {};
+  S.vals._gone[f] = [...new Set([...(S.vals._gone[f] || []), v])];
+  kvSet("vals:" + S.bundle.case, S.vals);
+  refreshDatalist(f); openVals();
+  toast(`「${v}」を選ぶ一覧から外しました（入れた記録は そのままです）`, 3500);
+}
 function axesReady() {
+  if (NF()) return !!(S.axes["季節"] && S.axes["採集方法"]);   // 新しい形: 季節と大区分があれば記録できる（中区分などは空でよい）
   // 地点が「使わない」手法（組み合わせに - を書いたもの）は地点なしで記録できる
   return S.axes["季節"] && S.axes["採集方法"] && (S.axes["地点"] || $("#ax-地点").disabled);
 }
-const comboKey = (r) => [r.季節, r.採集方法, r.地点, r.その他].join("|");
-const curKey = () => [S.axes["季節"], S.axes["採集方法"], S.axes["地点"], S.axes["その他"] || ""].join("|");
+const comboKey = (r) => [r.季節, r.採集方法, r.地点, r.その他, r.集計しない区分 || ""].join("|");
+const curKey = () => [S.axes["季節"], S.axes["採集方法"], S.axes["地点"], S.axes["その他"] || "", NF() ? (S.axes["集計しない区分"] || "") : ""].join("|");
 
 // ---------------------------------------------------------------- 検索
 let qTimer = null;
@@ -471,8 +553,8 @@ function openPick(sp) {
   d.showModal();
 }
 async function addSpecies(sp, n = 1) {         // n: 地図の記録から数えるときの個体数（ふだんは 1）
-  if (!axesReady()) { toast("先に 季節・採集方法・地点 を選んでください"); return false; }
-  if (!$("#ax-その他").disabled && [...$("#ax-その他").options].length > 1 && !S.axes["その他"]) {
+  if (!axesReady()) { toast(NF() ? `先に ${kName("季節")}・${kName("大区分")} を書いてください` : "先に 季節・採集方法・地点 を選んでください"); return false; }
+  if (!NF() && !$("#ax-その他").disabled && [...$("#ax-その他").options].length > 1 && !S.axes["その他"]) {
     toast("この手法は「その他」を選んでください"); return false;
   }
   S.usage[sp[0]] = (S.usage[sp[0]] || 0) + 1;      // 採用回数（候補の並びに使う）
@@ -491,6 +573,7 @@ async function addSpecies(sp, n = 1) {         // n: 地図の記録から数え
   } else {
     const rec = { 業務: S.bundle.case, 和名: sp[0], 個体数: n, 採集方法: S.axes["採集方法"], 地点: S.axes["地点"],
       その他: S.axes["その他"] || "", 季節: S.axes["季節"], 備考: "", 採集日: today(),
+      ...(NF() ? { 集計しない区分: S.axes["集計しない区分"] || "" } : {}),
       created: Date.now(), updated: Date.now(), exported: 0 };
     rec.id = await putRecord(rec);
     S.records.push(rec);
@@ -586,7 +669,7 @@ function rowOf(r) {
       el("input", { value: r.個体数, inputmode: "numeric", onchange: (e) => setCount(r, e.target.value) }),
       el("button", { onclick: () => bump(r, +1), "aria-label": "増やす" }, "＋"));
     // 備考は subnote（PC の広い画面ではメモの欄に出すので隠す）
-    const axes = S.showAll ? `${r.季節} ${r.採集方法} ${r.地点}${r.その他 ? " " + r.その他 : ""}` : "";
+    const axes = S.showAll ? `${r.季節} ${r.採集方法} ${r.地点}${r.その他 ? " " + r.その他 : ""}${r.集計しない区分 ? " " + r.集計しない区分 : ""}` : "";
     const note = r.備考 ? (axes ? "　" : "") + r.備考 : "";
     const name = el("td", { onclick: () => openEdit(r) }, r.和名,
       el("span", { class: "sub" }, axes, el("span", { class: "subnote" }, note)));
@@ -713,9 +796,10 @@ function buildXlsx(rows) {
     return `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${xml(v)}</t></is></c>`;
   };
   let sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="30" customWidth="1"/><col min="3" max="6" width="12" customWidth="1"/><col min="7" max="7" width="28" customWidth="1"/><col min="8" max="8" width="12" customWidth="1"/></cols><sheetData>`;
-  sheet += `<row r="1">` + COLS.map((h, i) => cell(1, i, h)).join("") + `</row>`;
+  sheet += `<row r="1">` + (NF() ? NF_COLS : COLS).map((h, i) => cell(1, i, h)).join("") + `</row>`;
   rows.forEach((r, i) => {
-    const vals = [r.和名, parseInt(r.個体数, 10) || 0, r.採集方法, r.地点, r.その他, r.季節, r.備考, r.採集日];
+    const vals = NF() ? [r.和名, parseInt(r.個体数, 10) || 0, r.季節, r.採集方法, r.地点, r.その他, r.集計しない区分 || "", r.備考, r.採集日]
+      : [r.和名, parseInt(r.個体数, 10) || 0, r.採集方法, r.地点, r.その他, r.季節, r.備考, r.採集日];
     sheet += `<row r="${i + 2}">` + vals.map((v, c) => cell(i + 2, c, v)).join("") + `</row>`;
   });
   sheet += `</sheetData></worksheet>`;
@@ -1059,6 +1143,8 @@ async function boot() {
   S.records = await allRecords();
   S.usage = (await kvGet("usage")) || {};
   S.recentTop = !!(await kvGet("recentTop"));
+  $("#btn-vals").onclick = openVals;
+  $("#btn-vals-close").onclick = () => $("#dlg-vals").close();
   $("#chk-recent-top").onchange = async (e) => { S.recentTop = e.target.checked; await kvSet("recentTop", S.recentTop); renderList(); };
   $("#btn-clear-usage").onclick = async () => {
     const n = Object.keys(S.usage).length;

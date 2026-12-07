@@ -30,6 +30,13 @@ main{padding:2px;max-width:760px;margin:0 auto}
 section{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:2px 4px;margin-bottom:2px}
 .axes{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr) minmax(0,4fr) minmax(0,4fr);gap:2px 4px}   /* 常に 1 行。季節・採集方法は数文字なので狭く、地点・その他を広く（祝 2026-10-04） */
 .axes label{min-width:0}
+#axes2{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}
+#axes2 input{width:100%;font-size:15px;padding:6px;border:1px solid #bbb;border-radius:6px;box-sizing:border-box}
+#axes2 label.kisetsu input{background:#fff2cc;border-color:#e0b400}
+.vals-act{margin:4px 0 0}
+#dlg-vals h4{margin:10px 0 4px}
+.valrow{display:flex;gap:6px;align-items:center;margin:3px 0}
+.valrow .v{flex:1;min-width:0;overflow-wrap:anywhere}
 .axes select{width:100%;min-width:0;text-overflow:ellipsis}
 .axes label{display:flex;flex-direction:column;gap:0;font-size:11px;color:var(--muted)}
 .axes select,.axes input{padding:1px 3px;border:1px solid var(--line);border-radius:6px;background:#fff;font-size:16px;min-height:28px}
@@ -224,6 +231,11 @@ th.memo,td.memo{display:none}
     </div>
   </section>
 
+  <section id="axes-box2" hidden>
+    <div class="axes" id="axes2"></div>
+    <div class="vals-act"><button class="btn sec" id="btn-vals" type="button">区分の値を整理（名前を変える・消す）</button></div>
+  </section>
+
   <section id="search-box" hidden>
     <div class="searchrow">
       <div class="search">
@@ -336,5 +348,11 @@ th.memo,td.memo{display:none}
 
 <div class="toast" id="toast"></div>
 <script src="./app.js"></script>
+<dialog id="dlg-vals">
+  <h3>区分の値の整理</h3>
+  <p class="note">名前を変える＝この業務の記録もまとめて書き換え。消す＝選ぶ一覧から外すだけ（記録はそのまま）。</p>
+  <div id="vals-list"></div>
+  <div class="actions"><button class="btn" id="btn-vals-close" type="button">閉じる</button></div>
+</dialog>
 </body>
 </html>
