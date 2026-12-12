@@ -11,7 +11,7 @@
  */
 (() => {
 "use strict";
-const GENCHI_VERSION = "g29";
+const GENCHI_VERSION = "g30";
 const $ = (s) => document.querySelector(s);
 const el = (t, attrs = {}, ...kids) => {
   const e = document.createElement(t);
@@ -234,7 +234,7 @@ function initMap() {
     if (on) toast("産総研の地質図（20 万分の 1。粗い参考）を重ねました。地図を押すとその所の地質が出ます", 3500);
   };
   // 植生図・地質図を出しているとき、地図を押すとその所の凡例（植生図のポリゴンを押したときは そちらの手前で出す）
-  map.on("click", (e) => { if (!S.moving && map.hasLayer(geoTiles)) infoPopup(e.latlng, null); });
+  map.on("click", (e) => { if (!S.moving && (map.hasLayer(geoTiles) || (vegTiles && map.hasLayer(vegTiles)))) infoPopup(e.latlng, null); });
   $("#t-gps").onclick = () => setFollow(!S.follow);
   $("#t-fit").onclick = () => fitJob();
   $("#t-day").onclick = () => { S.allDays = !S.allDays; $("#t-day").textContent = S.allDays ? "全部の日" : "今日だけ"; drawPoints(); };
@@ -296,10 +296,17 @@ function infoPopup(ll, vp) {
       pl ? `主な植物（調査地点 ${pl.調査地点数}）: ${pl.植物.slice(0, 6).map((x) => `${x[0]}(${Math.round(x[1])}%)`).join("・")}` : "調査の地点なし");
   }
   const geoOn = geoTiles && map.hasLayer(geoTiles);
-  if (!vp && !geoOn) return;
+  const vegOn = !vp && vegTiles && map.hasLayer(vegTiles);   // 手元に植生図の形が無く 絵（タイル）だけ出しているとき
+  if (!vp && !geoOn && !vegOn) return;
+  const veg = el("span", {}, "植生: 調べています…");
+  if (vegOn) box.append(veg);
   const geo = el("span", {}, "地質: 調べています…");
-  if (geoOn) { if (vp) box.append(el("br")); box.append(geo); }
+  if (geoOn) { if (vp || vegOn) box.append(el("br")); box.append(geo); }
   const pop = L.popup({ maxWidth: 280 }).setLatLng(ll).setContent(box).openOn(map);
+  if (vegOn) vegOnline(ll.lat, ll.lng).then((v) => {
+    veg.replaceChildren(...(!v ? ["植生: 分かりません（電波が無く、この所の植生図を保存していない）"] : v.外 ? ["植生: 植生図の外"] : ["植生: ", el("b", {}, v.凡例名)]));
+    pop.setContent(box);
+  });
   if (geoOn) geoAt(ll.lat, ll.lng).then((g) => { geo.replaceChildren(...geoNodes(g)); pop.setContent(box); });
 }
 function geoNodes(g) {
@@ -342,6 +349,30 @@ async function fillGeo(p) {
   const g = await geoAt(p.lat, p.lon);
   if (!g) return;
   p.geo = g.外 ? "" : g.岩相; p.geo時代 = g.外 ? "" : g.時代; p.geo区分 = g.外 ? "" : g.大区分;
+  await putPoint(p);
+  if (S.cur === p && $("#pt-meta")) $("#pt-meta").textContent = metaText(p);
+}
+// その所の植生（環境省ジオポータル 現存植生図2024 に 点で問う。8 ブロックを同時に）。圏外・答えなしは null、どのブロックにも無ければ 外
+async function vegOnline(lat, lon) {
+  const qs = new URLSearchParams({ geometry: `${lon.toFixed(6)},${lat.toFixed(6)}`, geometryType: "esriGeometryPoint", inSR: "4326",
+    spatialRel: "esriSpatialRelIntersects", outFields: "*", returnGeometry: "false", f: "json" });   // 欄の名を並べると 日本語の名で誤りになる
+  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 8000);
+  try {
+    const res = await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map((n) => fetch(VEG_FS(n) + "?" + qs, { mode: "cors", signal: ctl.signal }).then((r) => r.json()).catch(() => null)));
+    for (const d of res) {
+      const a = d && d.features && d.features[0] && d.features[0].attributes;
+      if (a && a.凡例名) return { 凡例名: a.凡例名, 凡例コード: String(a.凡例コード || "") };
+    }
+    return res.some((d) => d && d.features) ? { 外: true } : null;
+  } finally { clearTimeout(t); }
+}
+// 地点に植生を付ける（手元の植生図＝業務の地図・保存した植生図で引けなかったとき。取れなければ次に開いたときにまた）
+async function fillVeg(p) {
+  if (p.veg || p.vegAsked) return;
+  const v = await vegOnline(p.lat, p.lon).catch(() => null);
+  if (!v) return;
+  p.vegAsked = 1;
+  if (!v.外) { p.veg = v.凡例名; p.veg元 = "ジオポータル"; }
   await putPoint(p);
   if (S.cur === p && $("#pt-meta")) $("#pt-meta").textContent = metaText(p);
 }
@@ -423,8 +454,8 @@ function drawPoints() {
     m.on("dragend", async () => {
       const ll = m.getLatLng();
       p.lat = ll.lat; p.lon = ll.lng; p.moved = (p.moved || 0) + 1; p.how = "手で置いた";
-      p.veg = (vegAt(p.lat, p.lon) || {}).凡例名 || "";
-      await putPoint(p); toast(`地点 ${p.no} の位置を直しました`); openPoint(p); fillGeo(p);
+      p.veg = (vegAt(p.lat, p.lon) || {}).凡例名 || ""; delete p.vegAsked;
+      await putPoint(p); toast(`地点 ${p.no} の位置を直しました`); openPoint(p); fillGeo(p); fillVeg(p);
     });
     ptLayer.addLayer(m);
   }
@@ -446,7 +477,7 @@ async function newPoint(preset, atCross) {
     veg: (vegAt(lat, lon) || {}).凡例名 || "", recs: [] };
   p.id = await putPoint(p);
   S.points.push(p);
-  fillGeo(p);
+  fillGeo(p); fillVeg(p);
   drawPoints();
   map.setView([lat, lon], Math.max(map.getZoom(), 17));
   if (preset) openForm(p, -1, preset); else openPoint(p, true);
@@ -469,6 +500,7 @@ function openPoint(p, startForm) {
   // 位置の情報（緯度経度・植生・地質・距離）は 押したときだけ開く（祝 2026-10-07: 記録の中身を先に見たい）
   const meta = el("details", { class: "pt-where" }, el("summary", {}, "位置の情報（緯度経度・植生・地質・範囲）"), el("div", { class: "meta", id: "pt-meta" }, metaText(p)));
   if (p.geo === undefined) fillGeo(p);      // まだ地質を引けていない地点（圏外で作った など）
+  if (!p.veg) fillVeg(p);                   // まだ植生を引けていない地点（手元に植生図が無い・圏外で作った など）
   const tools = el("div", { class: "row" },
     el("button", { class: "btn sec small", onclick: () => remeasure(p) }, "測り直す"),
     el("button", { class: "btn sec small", onclick: () => toggleMove(p) }, S.moving ? "位置を決めた" : "位置を動かす"),
@@ -543,8 +575,8 @@ async function remeasure(p) {
   const pos = await measure();
   if (!pos) return toast("位置が取れませんでした");
   p.lat = pos.coords.latitude; p.lon = pos.coords.longitude; p.acc = Math.round(pos.coords.accuracy); p.how = "GPS（測り直し）";
-  p.veg = (vegAt(p.lat, p.lon) || {}).凡例名 || "";
-  await putPoint(p); drawPoints(); map.panTo([p.lat, p.lon]); openPoint(p); fillGeo(p); toast(`地点 ${p.no} を測り直しました（誤差 ${p.acc} m）`);
+  p.veg = (vegAt(p.lat, p.lon) || {}).凡例名 || ""; delete p.vegAsked;
+  await putPoint(p); drawPoints(); map.panTo([p.lat, p.lon]); openPoint(p); fillGeo(p); fillVeg(p); toast(`地点 ${p.no} を測り直しました（誤差 ${p.acc} m）`);
 }
 function toggleMove(p) {
   S.moving = !S.moving;
