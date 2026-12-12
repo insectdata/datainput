@@ -7,7 +7,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "v68";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
+const APP_VERSION = "v70";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
 const AXES = ["季節", "採集方法", "地点", "その他"];
 const COLS = ["和名", "個体数", "採集方法", "地点", "その他", "季節", "備考"];   // 採集日（入力した日）の列は書かない（祝 2026-12-07）
 // 業務の新しい形（業務ファイルに form="新しい形"。祝 2026-12-07）: 8 欄。区分は自由に書いて 前の値から選ぶ（組み合わせで絞らない）
@@ -681,14 +681,15 @@ function rowOf(r) {
       el("button", { onclick: () => bump(r, -1), "aria-label": "減らす" }, "−"),
       el("input", { value: r.個体数, inputmode: "numeric", onchange: (e) => setCount(r, e.target.value) }),
       el("button", { onclick: () => bump(r, +1), "aria-label": "増やす" }, "＋"));
-    // 備考は subnote（PC の広い画面ではメモの欄に出すので隠す）
     const axes = S.showAll ? `${r.季節} ${r.採集方法} ${r.地点}${r.その他 ? " " + r.その他 : ""}${r.集計しない区分 ? " " + r.集計しない区分 : ""}` : "";
-    const note = r.備考 ? (axes ? "　" : "") + r.備考 : "";
-    const name = el("td", { onclick: () => openEdit(r) }, r.和名,
-      el("span", { class: "sub" }, axes, el("span", { class: "subnote" }, note)));
-    // PC の広い画面だけに出るメモの欄（狭い画面では CSS で隠れる。スマホは和名を押して開く欄で書く）
-    const memo = el("td", { class: "memo" }, el("input", { type: "text", value: r.備考 || "", placeholder: "メモ",
-      onchange: (e) => setNote(r, e.target.value), onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } }));
+    const name = el("td", { onclick: () => openEdit(r) }, r.和名, el("span", { class: "sub" }, axes));
+    // 備考は 個体数の右の列。スマホは字を出し 押すと その行の下で書く。PC（広い画面）は いつも書ける欄を出す（CSS で出し分け。祝 12-12）
+    const memoIn = el("input", { type: "text", class: "bkin", value: r.備考 || "", placeholder: "備考",
+      onclick: (e) => e.stopPropagation(),
+      onchange: (e) => setNote(r, e.target.value), onkeydown: (e) => { if (e.key === "Enter") e.target.blur(); } });
+    const memo = el("td", { class: "bkcol", title: r.備考 ? "備考: " + r.備考 : "備考を書く",
+      onclick: (e) => { if (memoIn.offsetParent) return; e.stopPropagation(); bikouEdit(e.currentTarget.closest("tr"), r); } },
+      el("span", { class: "bktx" }, r.備考 || ""), memoIn);
     // 2 行目は いつも出す（印の無い種も「印なし」。行の高さをそろえて＋−を押しやすく、印が無いことも分かるように。祝 2026-10-07）
     const marks = shortMarks(S.byName && S.byName.get(r.和名));
     const ms = marks || (r.和名.endsWith(HORYU)
@@ -709,7 +710,7 @@ function rowOf(r) {
     name.insertBefore(ms, name.lastChild); ms.append(pin, bi);
     if (r.exported) name.insertBefore(el("span", { class: "pill", title: "書き出し済み。変えると未書き出しに戻ります" }, "済"), name.lastChild);
     // ゴミ箱は置かない（誤タップで消えるのを避ける）。消したいときは − で 0 にする。0 の記録は Excel に出ない
-    return el("tr", { class: (parseInt(r.個体数, 10) || 0) > 0 ? "" : "zero", "data-wa": r.和名, "data-id": r.id }, name, memo, el("td", { class: "num" }, ctr));
+    return el("tr", { class: (parseInt(r.個体数, 10) || 0) > 0 ? "" : "zero", "data-wa": r.和名, "data-id": r.id }, name, el("td", { class: "num" }, ctr), memo);
   }
 }
 // 1 件だけ足した・数を変えたときは その行だけを入れ替える（一覧を全部作り直さない。支援の働きが入った Chrome が落ちにくい。祝 2026-12-07）。
@@ -733,7 +734,7 @@ function bikouEdit(tr, r) {
   const inp = el("input", { type: "text", value: r.備考 || "", placeholder: "備考（例 灯火に飛来・死体・幼虫）", enterkeyhint: "done" });
   const save = async () => { await setNote(r, inp.value); renderList(); toast(r.備考 ? `${r.和名} の備考を残しました` : `${r.和名} の備考を消しました`); };
   inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); save(); } });
-  tr.after(el("tr", { class: "bikou-edit" }, el("td", { colspan: 3 },
+  tr.after(el("tr", { class: "bikou-edit" }, el("td", { colspan: 4 },
     el("div", { class: "bk" }, inp, el("button", { type: "button", class: "btn", onclick: save }, "残す")))));
   inp.focus();
 }
