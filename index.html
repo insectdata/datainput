@@ -33,6 +33,12 @@ section{background:var(--paper);border:1px solid var(--line);border-radius:var(-
 #axes2{grid-template-columns:repeat(auto-fit,minmax(110px,1fr))}
 #axes2 input{width:100%;font-size:15px;padding:6px;border:1px solid #bbb;border-radius:6px;box-sizing:border-box}
 #axes2 label.kisetsu input{background:#fff2cc;border-color:#e0b400}
+#axes2 .combo{display:flex;gap:2px}
+#axes2 .combo input{flex:1;min-width:0}
+#axes2 .pickbtn{flex:0 0 auto;padding:0 8px;font-size:14px;border:1px solid #bbb;border-radius:6px;background:#f4f4f4}
+#pick-list{display:flex;flex-direction:column;gap:4px;max-height:60vh;overflow:auto}
+#pick-list .pickrow{text-align:left;font-size:16px;padding:8px}
+#pick-list .pickrow.on{font-weight:bold;border-color:#e0b400}
 .vals-act{margin:4px 0 0}
 #dlg-vals h4{margin:10px 0 4px}
 .valrow{display:flex;gap:6px;align-items:center;margin:3px 0}
@@ -348,6 +354,11 @@ th.memo,td.memo{display:none}
 
 <div class="toast" id="toast"></div>
 <script src="./app.js"></script>
+<dialog id="dlg-pick">
+  <h3 id="pick-title">選ぶ</h3>
+  <div id="pick-list"></div>
+  <div class="actions"><button class="btn" id="btn-pick-close" type="button">閉じる</button></div>
+</dialog>
 <dialog id="dlg-vals">
   <h3>区分の値の整理</h3>
   <p class="note">名前を変える＝この業務の記録もまとめて書き換え。消す＝選ぶ一覧から外すだけ（記録はそのまま）。</p>

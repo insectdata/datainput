@@ -7,7 +7,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "v67";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
+const APP_VERSION = "v68";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
 const AXES = ["季節", "採集方法", "地点", "その他"];
 const COLS = ["和名", "個体数", "採集方法", "地点", "その他", "季節", "備考"];   // 採集日（入力した日）の列は書かない（祝 2026-12-07）
 // 業務の新しい形（業務ファイルに form="新しい形"。祝 2026-12-07）: 8 欄。区分は自由に書いて 前の値から選ぶ（組み合わせで絞らない）
@@ -272,9 +272,23 @@ function buildAxisInputs() {
     inp.onchange = () => { S.axes[f] = oneLine(inp.value); inp.value = S.axes[f]; remember(f, S.axes[f]); kvSet("axes", S.axes); refreshDatalist(f); renderList(); };
     const dl = el("datalist", { id });
     for (const v of valsOf(f)) dl.append(el("option", { value: v }));
-    frag.append(el("label", { class: k === "季節" ? "kisetsu" : "" }, kName(k) + (k === "集計しない区分" ? "（集計されません）" : ""), inp, dl));
+    // ▼: これまでの値を 絞り込まずに全部出して 触って選ぶ（datalist は書いてある字で絞り込み、iPhone では帯にしか出ないため。祝 12-12）
+    const pick = el("button", { class: "pickbtn", type: "button", title: "これまでの値から選ぶ", onclick: () => openAxisPick(k, f, inp) }, "▼");
+    frag.append(el("label", { class: k === "季節" ? "kisetsu" : "" }, kName(k) + (k === "集計しない区分" ? "（集計されません）" : ""),
+      el("span", { class: "combo" }, inp, pick), dl));
   }
   $("#axes2").replaceChildren(frag);
+}
+function openAxisPick(k, f, inp) {
+  const vs = valsOf(f);
+  const frag = document.createDocumentFragment();
+  if (!vs.length) frag.append(el("p", { class: "note" }, "まだ値がありません。欄に書いてください。"));
+  for (const v of vs)
+    frag.append(el("button", { class: "btn sec pickrow" + (v === inp.value ? " on" : ""), type: "button",
+      onclick: () => { inp.value = v; inp.onchange(); $("#dlg-pick").close(); } }, v));
+  $("#pick-title").textContent = kName(k) + "を選ぶ";
+  $("#pick-list").replaceChildren(frag);
+  if (!$("#dlg-pick").open) $("#dlg-pick").showModal();
 }
 function refreshDatalist(f) {
   const dl = $("#dl-" + f);
@@ -1144,6 +1158,7 @@ async function boot() {
   S.recentTop = !!(await kvGet("recentTop"));
   $("#btn-vals").onclick = openVals;
   $("#btn-vals-close").onclick = () => $("#dlg-vals").close();
+  $("#btn-pick-close").onclick = () => $("#dlg-pick").close();
   $("#chk-recent-top").onchange = async (e) => { S.recentTop = e.target.checked; await kvSet("recentTop", S.recentTop); renderList(); };
   $("#btn-clear-usage").onclick = async () => {
     const n = Object.keys(S.usage).length;
