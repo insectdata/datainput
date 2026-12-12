@@ -11,7 +11,7 @@
  */
 (() => {
 "use strict";
-const GENCHI_VERSION = "g30";
+const GENCHI_VERSION = "g31";
 const $ = (s) => document.querySelector(s);
 const el = (t, attrs = {}, ...kids) => {
   const e = document.createElement(t);
@@ -194,7 +194,9 @@ const GEO_PICK = GEO_API + "tiles/{z}/{y}/{x}.png?layer=g";    // 地質の色�
 const GEO_ATTR = '地質: <a href="https://gbank.gsj.jp/seamless/" target="_blank">産総研地質調査総合センター</a> シームレス地質図V2';
 const TILES = { ...GSI, 植生図: VEG_TILE, 地質図: GEO_TILE, 地質の色: GEO_PICK };
 let vegTiles = null, geoTiles = null;
-const vegNow = () => vegLayer || vegTiles;     // いま使う植生（業務ファイルの植生図が先）
+// 植生を出すときは 環境省の絵（タイル。全国）をいつも出し、手元の植生図の形（業務の地図・保存した範囲）があれば その上に重ねる。
+// 形だけにすると 形の無い所（保存した範囲の外など）で植生が何も出なかった（祝 12-13）
+const vegShow = (on) => { for (const v of [vegTiles, vegLayer]) if (v) { if (on) { if (!map.hasLayer(v)) v.addTo(map); } else map.removeLayer(v); } if (on && vegLayer) vegLayer.bringToBack(); };
 function vegColor(p) {
   const n = p.凡例名 || "";
   if (/市街|住宅|造成|工場|道路|人工/.test(n)) return "#bdbdbd";
@@ -219,10 +221,10 @@ function initMap() {
   };
   vegTiles = L.tileLayer(VEG_TILE, { maxNativeZoom: 15, maxZoom: 20, opacity: 0.5, attribution: VEG_ATTR });
   $("#t-veg").onclick = () => {
-    const v = vegNow(), on = map.hasLayer(v);
-    if (on) map.removeLayer(v); else { v.addTo(map); if (v.bringToBack && v === vegLayer) v.bringToBack(); }
+    const on = $("#t-veg").classList.contains("on");
+    vegShow(!on);
     $("#t-veg").classList.toggle("on", !on);
-    if (!on && v === vegTiles) toast("環境省の植生図（タイル）を重ねました。凡例名は業務ファイルの植生図があるときだけ引けます", 3500);
+    if (!on) toast("植生図を重ねました。地図を押すと その所の凡例が出ます（圏外は 保存した範囲か 業務の植生図の所だけ）", 3500);
   };
   geoTiles = L.tileLayer(GEO_TILE, { maxNativeZoom: 13, maxZoom: 20, opacity: 0.55, attribution: GEO_ATTR });
   S.setGeo = (on) => {
@@ -267,7 +269,7 @@ function applyMapdata(md) {
       infoPopup(e.latlng, f.properties);
     }),
   });
-  if ($("#t-veg").classList.contains("on")) (vegLayer || vegTiles).addTo(map);
+  if ($("#t-veg").classList.contains("on")) vegShow(true);
   if (!md) { $("#map-info").textContent = "まだ入っていません（業務ファイルに地図が無い）" + (S.vegSaved ? `。保存した植生図 ${S.vegSaved.features.length} ポリゴン` : ""); if (vegLayer && map.hasLayer(vegLayer)) vegLayer.bringToBack(); return; }
   jobLayer = L.geoJSON(md.地図, {
     style: (f) => (f.geometry.type === "Point" ? {} : { color: f.properties.色 || "#1565c0", weight: 3, fill: false, dashArray: /バッファ/.test(f.properties.名前) ? "6 6" : null }),
