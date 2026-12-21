@@ -7,13 +7,13 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "v76";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
+const APP_VERSION = "v77";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
 const AXES = ["季節", "採集方法", "地点", "その他"];
 const COLS = ["和名", "個体数", "採集方法", "地点", "その他", "季節", "備考"];   // 採集日（入力した日）の列は書かない（祝 2026-12-07）
 // 業務の新しい形（業務ファイルに form="新しい形"。祝 2026-12-07）: 8 欄。区分は自由に書いて 前の値から選ぶ（組み合わせで絞らない）
 const NF = () => !!(S.bundle && S.bundle.form === "新しい形");
 const NF_AX = [["季節", "季節"], ["大区分", "採集方法"], ["中区分", "地点"], ["小区分", "その他"], ["集計しない区分", "集計しない区分"]];   // [区分, 記録の欄]
-const NF_COLS = ["和名", "個体数", "季節", "大区分", "中区分", "小区分", "集計しない区分", "備考"];
+const NF_COLS = ["和名", "個体数", "季節", "大区分", "中区分", "小区分", "集計しない区分", "備考", "目録の番号"];   // 目録の番号: 選んだ目録の行（集計を番号で。祝 12-21）
 const kName = (k) => ((S.bundle && S.bundle.kubunNames) || {})[k] || k;
 const $ = (s) => document.querySelector(s);
 const el = (t, attrs = {}, ...kids) => {
@@ -137,6 +137,7 @@ async function applyBundle(b) {
   }
   // 和名 → 種（一覧の行に重要種・外来種の印を出すため）
   S.byName = new Map(b.species.map((sp) => [sp[0], sp]));
+  S.byNum = new Map(b.species.filter((sp) => sp[7]).map((sp) => [sp[7], sp]));   // 目録の行の番号 → 種（同じ和名の行の学名を出す）
   // 旧名（シノニム名。名前引き台帳の 名前の変遷 から。2026-09-29）: [旧名, [species の行の番号…], 印（1＝ほかの種にも使われた名前）]
   // 旧名の検索キーは 画面が出てから裏で作る（画面の切り替えを待たせない。打つ前に作り終わるので打つときも重くならない。祝 2026-10-04）
   S.olds = null; S.oldNames = null;
@@ -348,6 +349,11 @@ function onQuery() {
   clearTimeout(qTimer);
   qTimer = setTimeout(search, 80);
 }
+// 同じ和名の行が 2 つ以上ある名（業務ファイルの amb）: 候補は行ごとに出し（学名で見分ける）、県の点・季節・分布は 行の番号（sp[7]）で引く。
+// 選んだ行の番号は 記録の「目録の番号」に持ち、Excel に書き出す（集計を番号で。祝 12-21）
+const isAmb = (w) => !!(S.bundle && S.bundle.amb && S.bundle.amb[w]);
+const sid = (sp) => (isAmb(sp[0]) && sp[7]) ? `${sp[7]} ${sp[1]}` : sp[0];   // 種と基亜種が同じ番号の行もあるので 番号と学名
+const sameSp = (r, sp) => r.和名 === sp[0] && (!isAmb(sp[0]) || (r.目録の番号 || "") === (sp[7] || ""));
 // 県の点（選んだ県で 水国の調査（平成28年度から）で確認された多さ 0〜3。2 つ以上選んだら高い方。選んでいなければ 0）
 function kenTen(w) {
   const v = ((S.bundle && S.bundle.kenDan) || {}).dan?.[w];
@@ -391,8 +397,8 @@ function calcChika() {
       for (const r of j.s[i]) {
         const sp = S.bundle.species[r];
         if (!sp) continue;
-        const m = S.chika.get(sp[0]);
-        if (!m || d < m[0]) S.chika.set(sp[0], [d, na]);
+        const m = S.chika.get(sid(sp));
+        if (!m || d < m[0]) S.chika.set(sid(sp), [d, na]);
       }
     });
   }
@@ -441,7 +447,7 @@ function search() {
     else if (sci.length < 30 && ql.length >= 3 && sp[1] && sp[1].toLowerCase().startsWith(ql)) sci.push(sp);
   }
   const used = (sp) => S.usage[sp[0]] || 0;
-  const ten = (sp) => kenTen(sp[0]) + chihouTen(sp[0]) * 0.3 + (S.chika.has(sp[0]) ? 4 : 0) + Math.min(used(sp), 20) * 0.5;   // 県に無くても 地方にあれば少し上
+  const ten = (sp) => kenTen(sid(sp)) + chihouTen(sid(sp)) * 0.3 + (S.chika.has(sid(sp)) ? 4 : 0) + Math.min(used(sp), 20) * 0.5;   // 県に無くても 地方にあれば少し上
   const rank = (arr) => arr.map((sp, i) => [sp, i, ten(sp), sp[5] === q]).sort((a, b) => (b[3] - a[3]) || (b[2] - a[2]) || (a[1] - b[1])).map((x) => x[0]);
   const list = rank(pre).slice(0, 40);
   if (list.length < 40) list.push(...rank(mid).slice(0, 40 - list.length));
@@ -469,19 +475,19 @@ function search() {
   for (const sp of [...list, ...extra]) {
     const exact = sp[5] === q, n = used(sp);
     const ja = el("span", { class: "ja" + (exact ? " exact" : "") }, sp[0]);
-    const ks = kisetsuEl(sp[0]);
+    const ks = kisetsuEl(sid(sp));
     if (ks) ja.append(ks);
     ja.append(...marks(sp));
     if (picks[sp[0]]) ja.append(el("span", { class: "tag pick", title: "誤同定の名など。押すと説明と候補が出ます" }, "要選択"));
     const l2 = el("span", { class: "l2" });      // 2 行目（採用回数・近く・県・地方。どの幅でも。祝 2026-10-28）
     if (n) l2.append(el("span", { class: "pill", title: "これまでの採用回数" }, `×${n}`));
-    const ch = S.chika.get(sp[0]);                 // 📍近く: 今いる所の近くの調査地区で確認
+    const ch = S.chika.get(sid(sp));                 // 📍近く: 今いる所の近くの調査地区で確認
     if (ch) l2.append(el("span", { class: "pill chika", title: `水国の調査地区（${ch[1]}）で確認（平成28年度から）` }, `近くで確認 ${ch[0] < 1 ? "1km内" : ch[0].toFixed(1) + "km"}`));
-    const kt = kenTen(sp[0]);
+    const kt = kenTen(sid(sp));
     if (kt) l2.append(el("span", { class: "pill ken", title: `${S.ken.join("・")}で 水国の調査（平成28年度から）で確認（●が多いほど よく確認される）` }, "県" + "●".repeat(kt)));
     // 地方の記録（県で記録が無くても 地方にあるか・無いか が分かるように）
     if (S.ken.length && S.bundle.kenDan) {
-      const ct = chihouTen(sp[0]), cn = chihouOf().join("・");
+      const ct = chihouTen(sid(sp)), cn = chihouOf().join("・");
       l2.append(ct ? el("span", { class: "pill chihou", title: `${cn}地方のどこかの県で 水国の調査（平成28年度から）で確認（●は その地方でいちばん多い県の段）` }, cn + "●".repeat(ct))
         : el("span", { class: "pill nashi", title: `${cn}地方では 水国の調査（平成28年度から）に記録なし` }, cn + " 記録なし"));
     }
@@ -489,7 +495,7 @@ function search() {
     // 右側: 1 行目に科、2 行目に学名（属から）。長くても切れにくいように分ける（祝 2026-10-28）
     const sub = el("span", { class: "sub" }, el("span", { class: "fam" }, sp[2] || ""), el("span", { class: "sci" }, sp[1] || ""));
     // 亜種が 2 つ以上ある種は分布も出す（どの亜種か選ぶ手がかり。2026-09-27）
-    if (dist[sp[0]]) sub.append(el("span", { class: "dist" }, `分布: ${dist[sp[0]]}`));
+    if (dist[sid(sp)]) sub.append(el("span", { class: "dist" }, `分布: ${dist[sid(sp)]}`));
     // 工房の注記（目録のみ・水国のみ・和名同・学名異 など）。シノニムに気付く手がかり（2026-09-27）
     if (notes[sp[0]]) sub.append(el("span", { class: "dist note" }, notes[sp[0]]));
     const hit = oldOf.get(sp);
@@ -556,7 +562,7 @@ function openPick(sp) {
     el("small", { class: "dist" }, self && self[2] ? `分布: ${self[2]}` : "")));
   for (const [ja, sci, di] of p.cands || []) {
     if (ja === sp[0]) continue;
-    const x = bySp.get(ja) || [ja, sci, "", "", 7, ja];
+    const x = (isAmb(ja) && S.bundle.species.find((y) => y[0] === ja && y[1] === sci)) || bySp.get(ja) || [ja, sci, "", "", 7, ja];   // 同じ和名の行は 学名で
     ul.append(el("li", { onclick: () => choose(x) }, el("b", {}, ja), el("small", {}, sci || ""),
       el("small", { class: "dist" }, di ? `分布: ${di}` : ""),
       el("small", { class: "dist" }, (S.bundle.notes || {})[ja] || "")));
@@ -575,7 +581,7 @@ async function addSpecies(sp, n = 1) {         // n: 地図の記録から数え
   const key = curKey();
   let touched = null;
   // 同じ組み合わせに同じ種があれば、書き出し済みでもその記録に +1（変更したので未書き出しに戻る）
-  const same = mine().find((r) => r.和名 === sp[0] && comboKey(r) === key);
+  const same = mine().find((r) => sameSp(r, sp) && comboKey(r) === key);
   if (same) {
     same.個体数 = (parseInt(same.個体数, 10) || 0) + n;
     same.updated = Date.now();
@@ -584,7 +590,7 @@ async function addSpecies(sp, n = 1) {         // n: 地図の記録から数え
     toast(`${sp[0]} を +${n}（${same.個体数}）`);
     touched = same;
   } else {
-    const rec = { 業務: S.bundle.case, 和名: sp[0], 個体数: n, 採集方法: S.axes["採集方法"], 地点: S.axes["地点"],
+    const rec = { 業務: S.bundle.case, 和名: sp[0], 目録の番号: sp[7] || "", 個体数: n, 採集方法: S.axes["採集方法"], 地点: S.axes["地点"],
       その他: S.axes["その他"] || "", 季節: S.axes["季節"], 備考: "",
       ...(NF() ? { 集計しない区分: S.axes["集計しない区分"] || "" } : {}),
       created: Date.now(), updated: Date.now(), exported: 0 };
@@ -682,7 +688,9 @@ function rowOf(r) {
       el("input", { value: r.個体数, inputmode: "numeric", onchange: (e) => setCount(r, e.target.value) }),
       el("button", { onclick: () => bump(r, +1), "aria-label": "増やす" }, "＋"));
     const axes = S.showAll ? `${r.季節} ${r.採集方法} ${r.地点}${r.その他 ? " " + r.その他 : ""}${r.集計しない区分 ? " " + r.集計しない区分 : ""}` : "";
-    const name = el("td", { onclick: () => openEdit(r) }, r.和名, el("span", { class: "sub" }, axes));
+    const sci = isAmb(r.和名) ? ((S.byNum && S.byNum.get(r.目録の番号)) || [])[1] : "";   // 同じ和名の行が 2 つ以上の名は 選んだ行の学名も
+    const name = el("td", { onclick: () => openEdit(r) }, r.和名, ...(isAmb(r.和名) ? [el("small", { class: "sci" }, " " + (sci || "（学名を選んでいない）"))] : []),
+      el("span", { class: "sub" }, axes));
     // 備考は 個体数の右の列。スマホは字を出し 押すと その行の下で書く。PC（広い画面）は いつも書ける欄を出す（CSS で出し分け。祝 12-12）
     const memoIn = el("input", { type: "text", class: "bkin", value: r.備考 || "", placeholder: "備考",
       onclick: (e) => e.stopPropagation(),
@@ -812,7 +820,7 @@ function buildXlsx(rows) {
   let sheet = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols><col min="1" max="1" width="30" customWidth="1"/><col min="3" max="6" width="12" customWidth="1"/><col min="7" max="7" width="28" customWidth="1"/><col min="8" max="8" width="12" customWidth="1"/></cols><sheetData>`;
   sheet += `<row r="1">` + (NF() ? NF_COLS : COLS).map((h, i) => cell(1, i, h)).join("") + `</row>`;
   rows.forEach((r, i) => {
-    const vals = NF() ? [r.和名, parseInt(r.個体数, 10) || 0, r.季節, r.採集方法, r.地点, r.その他, r.集計しない区分 || "", r.備考]
+    const vals = NF() ? [r.和名, parseInt(r.個体数, 10) || 0, r.季節, r.採集方法, r.地点, r.その他, r.集計しない区分 || "", r.備考, r.目録の番号 || ""]
       : [r.和名, parseInt(r.個体数, 10) || 0, r.採集方法, r.地点, r.その他, r.季節, r.備考];
     sheet += `<row r="${i + 2}">` + vals.map((v, c) => cell(i + 2, c, v)).join("") + `</row>`;
   });
@@ -919,7 +927,7 @@ async function readXlsxRows(buf) {
 const IMPORT_ALIAS = {
   和名: ["和名", "種和名", "総目録和名"], 個体数: ["個体数"], 採集方法: ["採集方法", "調査手法"],
   地点: ["地点", "地点名", "採集地点"], その他: ["その他", "包み番号", "包み"], 季節: ["季節", "採集時期"],
-  備考: ["備考", "コメント"], 採集日: ["採集日"],
+  備考: ["備考", "コメント"], 採集日: ["採集日"], 目録の番号: ["目録の番号"],
 };
 async function importFile(file) {
   if (!S.bundle) { toast("先に業務ファイルを読み込んでください"); return; }
@@ -938,7 +946,7 @@ async function importFile(file) {
   if (!map) { toast("「和名」と「個体数」の見出しが見つかりません"); return; }
   const g = (r, k) => (map[k] ? (r[map[k]] || "") : "");
   // 同じ 種名・季節・方法・地点・その他 の記録が端末にあれば、ファイルの値で上書き（最新を採用）
-  const keyOf = (r) => [r.和名, r.採集方法, r.地点, r.その他, r.季節].join("|");
+  const keyOf = (r) => [r.和名, r.目録の番号 || "", r.採集方法, r.地点, r.その他, r.季節].join("|");
   const have = new Map(mine().map((r) => [keyOf(r), r]));
   let added = 0, dup = 0, updated = 0, odd = 0;
   const now = Date.now();
@@ -948,7 +956,7 @@ async function importFile(file) {
     const q = g(r, "個体数");
     let n = parseInt(q, 10);
     if (isNaN(n)) { const ds = (q.match(/\d+/g) || []).map(Number); n = ds.length ? ds.reduce((a, b) => a + b, 0) : 1; }
-    const rec = { 業務: S.bundle.case, 和名: name, 個体数: n, 採集方法: g(r, "採集方法"), 地点: g(r, "地点"),
+    const rec = { 業務: S.bundle.case, 和名: name, 目録の番号: g(r, "目録の番号"), 個体数: n, 採集方法: g(r, "採集方法"), 地点: g(r, "地点"),
       その他: g(r, "その他"), 季節: g(r, "季節"), 備考: g(r, "備考"),
       created: now + i, updated: now + i, exported: now };
     const key = keyOf(rec), ex = have.get(key);
@@ -1071,7 +1079,7 @@ async function doMove() {
   const from = { ...S.axes };
   let merged = 0;
   for (const r of pk) {
-    const same = mine().find((x) => x !== r && x.和名 === r.和名 && comboKey(x) === toKey);
+    const same = mine().find((x) => x !== r && x.和名 === r.和名 && (x.目録の番号 || "") === (r.目録の番号 || "") && comboKey(x) === toKey);
     keep(r);
     if (same) {                                   // 移す先に同じ種: 個体数を足して 1 行に。備考はつなぐ
       keep(same);
