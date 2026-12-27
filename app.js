@@ -7,7 +7,7 @@
 (() => {
 "use strict";
 
-const APP_VERSION = "v77";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
+const APP_VERSION = "v78";   // 画面の版（sw.js の VERSION と合わせる。☰ に出す）
 const AXES = ["季節", "採集方法", "地点", "その他"];
 const COLS = ["和名", "個体数", "採集方法", "地点", "その他", "季節", "備考"];   // 採集日（入力した日）の列は書かない（祝 2026-12-07）
 // 業務の新しい形（業務ファイルに form="新しい形"。祝 2026-12-07）: 8 欄。区分は自由に書いて 前の値から選ぶ（組み合わせで絞らない）
@@ -123,7 +123,7 @@ function buildOlds() {
   S.olds = (b.olds || []).map(([n, t, f]) => ({ k: skey(n), n, t, f }));
   S.oldNames = new Map();                          // 和名 → その種の旧名（候補の行に「旧名: …」を短く出す）
   for (const o of S.olds) for (const i of o.t) {
-    const w = (b.species[i] || [])[0]; if (!w) continue;
+    const w = (b.species[i] || [])[7]; if (!w) continue;   // 鍵は 種ID
     if (!/[぀-ヿ一-鿿]/.test(o.n)) continue;   // 「旧名: …」には和名の旧名だけ（古い学名は打って当たったときだけ。祝 2026-10-04）
     if (!S.oldNames.has(w)) S.oldNames.set(w, []);
     S.oldNames.get(w).push(o.n + (o.f ? "※" : ""));
@@ -136,7 +136,12 @@ async function applyBundle(b) {
     if (!r.業務) { r.業務 = b.case; await putRecord(r); }
   }
   // 和名 → 種（一覧の行に重要種・外来種の印を出すため）
-  S.byName = new Map(b.species.map((sp) => [sp[0], sp]));
+  S.nameOf1 = null;                                // 名 → 種（番号の無い記録だけが使う）
+  // 和名の無い亜種の行: 種の和名を添えて見せる（業務ファイルの mise）。shu ＝ その種の行。どちらも species の行の番号で持つ
+  const at = (i) => b.species[i];
+  S.mise = new Map(Object.entries(b.mise || {}).map(([i, w]) => [at(i), w]));
+  S.miseKey = new Map([...S.mise].map(([sp, w]) => [sp, skey(w)]));
+  S.shu = new Set((b.shu || []).map(at));
   S.byNum = new Map(b.species.filter((sp) => sp[7]).map((sp) => [sp[7], sp]));   // 目録の行の番号 → 種（同じ和名の行の学名を出す）
   // 旧名（シノニム名。名前引き台帳の 名前の変遷 から。2026-09-29）: [旧名, [species の行の番号…], 印（1＝ほかの種にも使われた名前）]
   // 旧名の検索キーは 画面が出てから裏で作る（画面の切り替えを待たせない。打つ前に作り終わるので打つときも重くならない。祝 2026-10-04）
@@ -352,8 +357,24 @@ function onQuery() {
 // 同じ和名の行が 2 つ以上ある名（業務ファイルの amb）: 候補は行ごとに出し（学名で見分ける）、県の点・季節・分布は 行の番号（sp[7]）で引く。
 // 選んだ行の番号は 記録の「目録の番号」に持ち、Excel に書き出す（集計を番号で。祝 12-21）
 const isAmb = (w) => !!(S.bundle && S.bundle.amb && S.bundle.amb[w]);
-const sid = (sp) => (isAmb(sp[0]) && sp[7]) ? `${sp[7]} ${sp[1]}` : sp[0];   // 種と基亜種が同じ番号の行もあるので 番号と学名
-const sameSp = (r, sp) => r.和名 === sp[0] && (!isAmb(sp[0]) || (r.目録の番号 || "") === (sp[7] || ""));
+const sid = (sp) => sp[7] || "";                   // 種ID（目録の行の番号）
+// 記録 → 種: 記録の「目録の番号」（種ID）で引く。番号の無い記録（前の画面で入れた物）だけ 名から（今の目録で 1 行に決まるときだけ）
+function spByName(w) {
+  if (!S.bundle) return undefined;
+  if (!S.nameOf1 || S.nameOf1.bit !== S.masterBit) {
+    const m = new Map();
+    for (const sp of S.bundle.species) if (sp[4] & S.masterBit) m.set(sp[0], m.has(sp[0]) ? null : sp);
+    S.nameOf1 = { bit: S.masterBit, m };
+  }
+  return S.nameOf1.m.get(w) || undefined;
+}
+const spOf = (r) => r.目録の番号 ? (S.byNum && S.byNum.get(r.目録の番号)) : spByName(r.和名);
+const recId = (r) => r.目録の番号 || r.和名;            // 記録どうしが同じ種か
+// 画面に出す名（和名の無い亜種の行は 種の和名。記録と書き出しは 目録の行の和名 sp[0] のまま）
+const nameOf = (sp) => (S.mise && S.mise.get(sp)) || sp[0];
+const nameOfRec = (r) => { const sp = spOf(r); return sp ? nameOf(sp) : r.和名; };
+const labelOf = (sp) => nameOf(sp) === sp[0] ? sp[0] : `${nameOf(sp)}（${sp[1]}）`;
+const sameSp = (r, sp) => sp[7] ? (r.目録の番号 ? r.目録の番号 === sp[7] : spOf(r) === sp) : !r.目録の番号 && r.和名 === sp[0];   // 番号の無い種は 同定保留の行だけ
 // 県の点（選んだ県で 水国の調査（平成28年度から）で確認された多さ 0〜3。2 つ以上選んだら高い方。選んでいなければ 0）
 function kenTen(w) {
   const v = ((S.bundle && S.bundle.kenDan) || {}).dan?.[w];
@@ -441,14 +462,15 @@ function search() {
   const pre = [], mid = [], sci = [];
   for (const sp of S.bundle.species) {
     if (!(sp[4] & S.masterBit)) continue;
-    const k = sp[5];
-    if (k.startsWith(q)) pre.push(sp);
-    else if (mid.length < 300 && k.includes(q)) mid.push(sp);
+    const k = sp[5], m = S.miseKey.get(sp) || "";
+    if (k.startsWith(q) || m.startsWith(q)) pre.push(sp);
+    else if (mid.length < 300 && (k.includes(q) || m.includes(q))) mid.push(sp);
     else if (sci.length < 30 && ql.length >= 3 && sp[1] && sp[1].toLowerCase().startsWith(ql)) sci.push(sp);
   }
-  const used = (sp) => S.usage[sp[0]] || 0;
+  const used = (sp) => (S.usage[sp[7]] || 0) + (S.usage[sp[0]] || 0);   // 数えるのは 種ID ごと（名の鍵は 前の画面で数えた分）
   const ten = (sp) => kenTen(sid(sp)) + chihouTen(sid(sp)) * 0.3 + (S.chika.has(sid(sp)) ? 4 : 0) + Math.min(used(sp), 20) * 0.5;   // 県に無くても 地方にあれば少し上
-  const rank = (arr) => arr.map((sp, i) => [sp, i, ten(sp), sp[5] === q]).sort((a, b) => (b[3] - a[3]) || (b[2] - a[2]) || (a[1] - b[1])).map((x) => x[0]);
+  const near = S.bundle.near || {};
+  const rank = (arr) => arr.map((sp, i) => [sp, i, ten(sp), sp[5] === q || S.miseKey.get(sp) === q]).sort((a, b) => (b[3] - a[3]) || (b[2] - a[2]) || ((near[a[0][7]] ?? 1) - (near[b[0][7]] ?? 1)) || (a[1] - b[1])).map((x) => x[0]);
   const list = rank(pre).slice(0, 40);
   if (list.length < 40) list.push(...rank(mid).slice(0, 40 - list.length));
   list.push(...rank(sci).slice(0, 10));
@@ -467,18 +489,31 @@ function search() {
       if (oldOf.size >= 12) break;
     }
   }
-  const extra = [...oldOf.keys()].filter((sp) => !list.includes(sp));
+  // 亜種に分かれた名・2 つ以上の種を指す名は その候補も一覧に並べる。並びは 目録の分布が業務の県に当たる物が先、同じなら 県・地方の点の多い順（祝 12-26）
+  const picks = S.bundle.picks || {}, shown = new Set();
+  const chikai = (arr) => arr.map((sp, i) => [sp, i, near[sp[7]] ?? 1, ten(sp)]).sort((a, b) => (a[2] - b[2]) || (b[3] - a[3]) || (a[1] - b[1])).map((x) => x[0]);
+  // 打った名そのものの行が無いとき（カラスアゲハ・ウマオイ など）は、その名をシノニムに持つ行を上にまとめて 近い順に出す
+  // 名そのものの行が どれも業務の県に当たらないとき（大分の ゴマダラチョウ＝対馬の亜種）も 同じにする
+  const sono = list.filter((sp) => sp[5] === q || S.miseKey.get(sp) === q);
+  if (sono.every((sp) => near[sp[7]] === 2)) {
+    const g = new Set(S.olds.filter((o) => o.k === q).flatMap((o) => o.t.map((i) => S.bundle.species[i])).filter((sp) => sp && (sp[4] & S.masterBit)));
+    list.unshift(...chikai([...new Set([...sono, ...g])]));
+  }
+  for (const sp of list.splice(0)) {
+    const c = (picks[sp[7]] ? picks[sp[7]].cands : []).map((x) => S.byNum.get(x[3])).filter((x) => x && (x[4] & S.masterBit));
+    for (const x of c.length ? chikai([...new Set([sp, ...c])]) : [sp]) if (!shown.has(x)) { shown.add(x); list.push(x); }
+  }
+  const extra = chikai([...oldOf.keys()].filter((sp) => !shown.has(sp)));
   if (!list.length && !extra.length) {
     frag.append(el("li", { class: "none" }, "候補がありません。綴りを変えるか、設定でマスタを切り替えてください"));
   }
-  const picks = S.bundle.picks || {}, dist = S.bundle.dist || {}, notes = S.bundle.notes || {};
+  const dist = S.bundle.dist || {}, notes = S.bundle.notes || {};
   for (const sp of [...list, ...extra]) {
-    const exact = sp[5] === q, n = used(sp);
-    const ja = el("span", { class: "ja" + (exact ? " exact" : "") }, sp[0]);
+    const exact = sp[5] === q || S.miseKey.get(sp) === q, n = used(sp);
+    const ja = el("span", { class: "ja" + (exact ? " exact" : "") }, nameOf(sp));
     const ks = kisetsuEl(sid(sp));
     if (ks) ja.append(ks);
     ja.append(...marks(sp));
-    if (picks[sp[0]]) ja.append(el("span", { class: "tag pick", title: "誤同定の名など。押すと説明と候補が出ます" }, "要選択"));
     const l2 = el("span", { class: "l2" });      // 2 行目（採用回数・近く・県・地方。どの幅でも。祝 2026-10-28）
     if (n) l2.append(el("span", { class: "pill", title: "これまでの採用回数" }, `×${n}`));
     const ch = S.chika.get(sid(sp));                 // 📍近く: 今いる所の近くの調査地区で確認
@@ -493,20 +528,20 @@ function search() {
     }
     if (l2.childNodes.length) ja.append(l2);
     // 右側: 1 行目に科、2 行目に学名（属から）。長くても切れにくいように分ける（祝 2026-10-28）
-    const sub = el("span", { class: "sub" }, el("span", { class: "fam" }, sp[2] || ""), el("span", { class: "sci" }, sp[1] || ""));
+    const sub = el("span", { class: "sub" }, el("span", { class: "fam" }, sp[2] || ""), el("span", { class: "sci" }, (sp[1] || "") + (S.shu.has(sp) ? "（種）" : "")));
     // 亜種が 2 つ以上ある種は分布も出す（どの亜種か選ぶ手がかり。2026-09-27）
     if (dist[sid(sp)]) sub.append(el("span", { class: "dist" }, `分布: ${dist[sid(sp)]}`));
     // 工房の注記（目録のみ・水国のみ・和名同・学名異 など）。シノニムに気付く手がかり（2026-09-27）
-    if (notes[sp[0]]) sub.append(el("span", { class: "dist note" }, notes[sp[0]]));
+    if (notes[sp[7]]) sub.append(el("span", { class: "dist note" }, notes[sp[7]]));
     const hit = oldOf.get(sp);
     if (hit) {                                     // 打った名前が旧名: 当たった旧名だけを右下に
       sub.append(el("span", { class: "dist old hit", title: "打った名前は この種の旧名（シノニム）" },
         "旧名 " + hit.map((o) => o.n + (o.f ? "※" : "")).join("、")));
     } else {
-      const on = S.oldNames.get(sp[0]);
+      const on = S.oldNames.get(sp[7]);
       if (on) sub.append(el("span", { class: "dist old" }, "旧名: " + on.slice(0, 3).join("、") + (on.length > 3 ? " ほか" : "")));
     }
-    frag.append(el("li", { onclick: () => (picks[sp[0]] ? openPick(sp) : addSpecies(sp)) }, ja, sub));
+    frag.append(el("li", { onclick: () => addSpecies(sp) }, ja, sub));
   }
   hits.replaceChildren(frag);
   hits.hidden = false;
@@ -546,37 +581,13 @@ function shortMarks(sp) {
   }
   return out.childNodes.length ? out : null;
 }
-// 選ばせる名前（誤同定の名など。工房のシノニムリスト「選ばせる名前」から。2026-09-27）: 説明と候補（分布つき）を出して選ばせる
-function openPick(sp) {
-  const p = S.bundle.picks[sp[0]];
-  const bySp = new Map(S.bundle.species.map((x) => [x[0], x]));
-  const d = el("dialog", { class: "pick" });
-  const close = () => { d.close(); d.remove(); };
-  const choose = (x) => { close(); addSpecies(x); };
-  d.append(el("h3", {}, `「${sp[0]}」はどの種ですか`));
-  if (p.note) d.append(el("p", { class: "note" }, p.note));
-  const ul = el("ul", { class: "cands" });
-  const self = (p.cands || []).find((c) => c[0] === sp[0]);   // 同じ和名の候補は「今の名前のまま」の行にまとめる
-  ul.append(el("li", { onclick: () => choose(sp) }, el("b", {}, `${sp[0]}（今の名前のまま）`),
-    el("small", {}, (sp[1] || "") + (self && self[1] && self[1] !== sp[1] ? `（今の学名 ${self[1]}）` : "")),
-    el("small", { class: "dist" }, self && self[2] ? `分布: ${self[2]}` : "")));
-  for (const [ja, sci, di] of p.cands || []) {
-    if (ja === sp[0]) continue;
-    const x = (isAmb(ja) && S.bundle.species.find((y) => y[0] === ja && y[1] === sci)) || bySp.get(ja) || [ja, sci, "", "", 7, ja];   // 同じ和名の行は 学名で
-    ul.append(el("li", { onclick: () => choose(x) }, el("b", {}, ja), el("small", {}, sci || ""),
-      el("small", { class: "dist" }, di ? `分布: ${di}` : ""),
-      el("small", { class: "dist" }, (S.bundle.notes || {})[ja] || "")));
-  }
-  d.append(ul, el("div", { class: "actions" }, el("button", { class: "btn sec", onclick: close }, "やめる")));
-  document.body.append(d);
-  d.showModal();
-}
 async function addSpecies(sp, n = 1) {         // n: 地図の記録から数えるときの個体数（ふだんは 1）
   if (!axesReady()) { toast(NF() ? `先に ${kName("季節")}・${kName("大区分")} を書いてください` : "先に 季節・採集方法・地点 を選んでください"); return false; }
   if (!NF() && !$("#ax-その他").disabled && [...$("#ax-その他").options].length > 1 && !S.axes["その他"]) {
     toast("この手法は「その他」を選んでください"); return false;
   }
-  S.usage[sp[0]] = (S.usage[sp[0]] || 0) + 1;      // 採用回数（候補の並びに使う）
+  const na = labelOf(sp);
+  S.usage[sp[7] || sp[0]] = (S.usage[sp[7] || sp[0]] || 0) + 1;      // 採用回数（候補の並びに使う）
   kvSet("usage", S.usage);
   const key = curKey();
   let touched = null;
@@ -587,7 +598,7 @@ async function addSpecies(sp, n = 1) {         // n: 地図の記録から数え
     same.updated = Date.now();
     same.exported = 0;
     await putRecord(same);
-    toast(`${sp[0]} を +${n}（${same.個体数}）`);
+    toast(`${na} を +${n}（${same.個体数}）`);
     touched = same;
   } else {
     const rec = { 業務: S.bundle.case, 和名: sp[0], 目録の番号: sp[7] || "", 個体数: n, 採集方法: S.axes["採集方法"], 地点: S.axes["地点"],
@@ -597,7 +608,7 @@ async function addSpecies(sp, n = 1) {         // n: 地図の記録から数え
     rec.id = await putRecord(rec);
     S.records.push(rec);
     touched = rec;
-    toast(shortMarks(sp) ? `${sp[0]} を追加（重要種など。📍で地図に記録できます）` : `${sp[0]} を追加`);
+    toast(shortMarks(sp) ? `${na} を追加（重要種など。📍で地図に記録できます）` : `${na} を追加`);
   }
   $("#q").value = "";
   $("#hits").hidden = true;
@@ -626,7 +637,7 @@ async function loadGenchi() {
   try {
     const ps = await new Promise((ok) => { const q = db.transaction("points").objectStore("points").getAll(); q.onsuccess = () => ok(q.result || []); q.onerror = () => ok([]); });
     for (const p of ps.filter((p) => p.業務 === (S.bundle && S.bundle.case)).sort((a, b) => b.time - a.time)) {
-      for (const w of new Set((p.recs || []).map((r) => (r.和名 ? r.和名 + (r.保留 ? HORYU : "") : "")).filter(Boolean))) {
+      for (const w of new Set((p.recs || []).map((r) => (r.和名 ? (r.保留 ? r.和名 + HORYU : recId(r)) : "")).filter(Boolean))) {
         if (!S.genchiOf.has(w)) S.genchiOf.set(w, []);
         S.genchiOf.get(w).push(p.no);
       }
@@ -644,12 +655,12 @@ async function markGenchiCounted(pid, ri) {
   db.close();
 }
 async function fromGenchi() {
-  const qs = new URL(location.href).searchParams, find = qs.get("find"), count = qs.get("count");
+  const qs = new URL(location.href).searchParams, find = qs.get("find"), count = qs.get("count"), no = qs.get("no") || "";
   if (!find && !count) return;
   history.replaceState(null, "", location.pathname);        // 読み直しで二度数えない
   const w = find || count;
   if (count) {
-    const horyu = w.endsWith(HORYU), sp0 = S.byName && S.byName.get(horyu ? w.slice(0, -HORYU.length) : w);
+    const horyu = w.endsWith(HORYU), sp0 = spOf({ 目録の番号: no, 和名: horyu ? w.slice(0, -HORYU.length) : w });
     if (!sp0) { toast(`「${w}」は 業務ファイルの和名にありません（地図の記録のまま）`); return; }
     const sp = horyu ? [w, sp0[1], sp0[2], sp0[3], sp0[4], skey(w)] : sp0;   // 保留は 印を付けない（確定前）
     const n = Math.max(1, parseInt(qs.get("n"), 10) || 1);
@@ -658,7 +669,7 @@ async function fromGenchi() {
     await loadGenchi(); renderList();
   }
   // その種の行を光らせる（今の地点の一覧に無ければ知らせる）
-  const tr = [...document.querySelectorAll("#tbl tbody tr")].find((t) => t.dataset.wa === w);
+  const tr = [...document.querySelectorAll("#tbl tbody tr")].find((t) => (no && !w.endsWith(HORYU) ? t.dataset.no === no : t.dataset.wa === w));
   if (tr) { tr.classList.add("flash"); tr.scrollIntoView({ block: "center" }); setTimeout(() => tr.classList.remove("flash"), 2500); }
   else if (find) toast(`「${w}」は 今の季節・方法・地点の一覧にありません（右上の「未書き出し」で全部を見られます）`);
 }
@@ -688,8 +699,8 @@ function rowOf(r) {
       el("input", { value: r.個体数, inputmode: "numeric", onchange: (e) => setCount(r, e.target.value) }),
       el("button", { onclick: () => bump(r, +1), "aria-label": "増やす" }, "＋"));
     const axes = S.showAll ? `${r.季節} ${r.採集方法} ${r.地点}${r.その他 ? " " + r.その他 : ""}${r.集計しない区分 ? " " + r.集計しない区分 : ""}` : "";
-    const sci = isAmb(r.和名) ? ((S.byNum && S.byNum.get(r.目録の番号)) || [])[1] : "";   // 同じ和名の行が 2 つ以上の名は 選んだ行の学名も
-    const name = el("td", { onclick: () => openEdit(r) }, r.和名, ...(isAmb(r.和名) ? [el("small", { class: "sci" }, " " + (sci || "（学名を選んでいない）"))] : []),
+    const sci = isAmb(r.和名) ? (spOf(r) || [])[1] : "";   // 同じ和名の行が 2 つ以上の名は 選んだ行の学名も
+    const name = el("td", { onclick: () => openEdit(r) }, nameOfRec(r), ...(nameOfRec(r) !== r.和名 ? [el("small", { class: "sci" }, " " + r.和名)] : []), ...(isAmb(r.和名) ? [el("small", { class: "sci" }, " " + (sci || "（学名を選んでいない）"))] : []),
       el("span", { class: "sub" }, axes));
     // 備考は 個体数の右の列。スマホは字を出し 押すと その行の下で書く。PC（広い画面）は いつも書ける欄を出す（CSS で出し分け。祝 12-12）
     const memoIn = el("input", { type: "text", class: "bkin", value: r.備考 || "", placeholder: "備考",
@@ -699,18 +710,19 @@ function rowOf(r) {
       onclick: (e) => { if (memoIn.offsetParent) return; e.stopPropagation(); bikouEdit(e.currentTarget.closest("tr"), r); } },
       el("span", { class: "bktx" }, r.備考 || ""), memoIn);
     // 2 行目は いつも出す（印の無い種も「印なし」。行の高さをそろえて＋−を押しやすく、印が無いことも分かるように。祝 2026-10-07）
-    const marks = shortMarks(S.byName && S.byName.get(r.和名));
+    const marks = shortMarks(spOf(r));
     const ms = marks || (r.和名.endsWith(HORYU)
       ? el("span", { class: "marks horyu", title: "地図で同定保留にした記録。同定したら 正しい和名で入れ直して この行を 0 に" }, "同定保留")
       : el("span", { class: "marks none", title: "重要種・外来種の印は ありません" }, "印なし"));
     // 📍 で現地記録へ（地点を測って詳しく。入力画面で数えた印を付けて二重に数えない。祝 2026-10-04）
     // 重要種・外来種は「📍地図に記録」、ほかの種も 📍 だけ出す（重要種かもしれない・持ち帰って調べる種も地図に残せるように）
     // 地図にこの種の地点があれば その地点を開く（📍地点 3）。無ければ 地点を作る（📍＋。祝 2026-10-07）
-    const nos = (S.genchiOf && S.genchiOf.get(r.和名)) || [];
+    const nos = (S.genchiOf && (S.genchiOf.get(recId(r)) || S.genchiOf.get(r.和名))) || [];
+    const noQ = r.目録の番号 ? `&no=${encodeURIComponent(r.目録の番号)}` : "";
     const pin = nos.length
-      ? el("a", { class: "pin on", href: `./genchi.html?show=${encodeURIComponent(r.和名)}`, title: "地図でこの種の地点を開く", onclick: (e) => e.stopPropagation() },
+      ? el("a", { class: "pin on", href: `./genchi.html?show=${encodeURIComponent(r.和名)}${noQ}`, title: "地図でこの種の地点を開く", onclick: (e) => e.stopPropagation() },
         "📍地点 " + nos.slice(0, 2).join("・") + (nos.length > 2 ? " ほか" : ""))
-      : el("a", { class: "pin", href: `./genchi.html?add=${encodeURIComponent(r.和名)}&from=input`, title: "現地記録で地点・写真・環境を記録する（今いる所に地点を作る）",
+      : el("a", { class: "pin", href: `./genchi.html?add=${encodeURIComponent(r.和名)}&from=input${noQ}`, title: "現地記録で地点・写真・環境を記録する（今いる所に地点を作る）",
         onclick: (e) => e.stopPropagation() }, marks ? "📍＋地図に記録" : "📍＋");
     // 備: その行のすぐ下で備考を書く（小窓を開かない。workbench の入力アプリと同じ。祝 2026-10-07）。PC の広い画面は備考の列があるので出さない
     const bi = el("button", { type: "button", class: "bi" + (r.備考 ? " on" : ""), title: r.備考 ? "備考: " + r.備考 : "備考を書く",
@@ -718,7 +730,7 @@ function rowOf(r) {
     name.insertBefore(ms, name.lastChild); ms.append(pin, bi);
     if (r.exported) name.insertBefore(el("span", { class: "pill", title: "書き出し済み。変えると未書き出しに戻ります" }, "済"), name.lastChild);
     // ゴミ箱は置かない（誤タップで消えるのを避ける）。消したいときは − で 0 にする。0 の記録は Excel に出ない
-    return el("tr", { class: (parseInt(r.個体数, 10) || 0) > 0 ? "" : "zero", "data-wa": r.和名, "data-id": r.id }, name, el("td", { class: "num" }, ctr), memo);
+    return el("tr", { class: (parseInt(r.個体数, 10) || 0) > 0 ? "" : "zero", "data-wa": r.和名, "data-no": r.目録の番号 || "", "data-id": r.id }, name, el("td", { class: "num" }, ctr), memo);
   }
 }
 // 1 件だけ足した・数を変えたときは その行だけを入れ替える（一覧を全部作り直さない。支援の働きが入った Chrome が落ちにくい。祝 2026-12-07）。
@@ -946,7 +958,7 @@ async function importFile(file) {
   if (!map) { toast("「和名」と「個体数」の見出しが見つかりません"); return; }
   const g = (r, k) => (map[k] ? (r[map[k]] || "") : "");
   // 同じ 種名・季節・方法・地点・その他 の記録が端末にあれば、ファイルの値で上書き（最新を採用）
-  const keyOf = (r) => [r.和名, r.目録の番号 || "", r.採集方法, r.地点, r.その他, r.季節].join("|");
+  const keyOf = (r) => [recId(r), r.採集方法, r.地点, r.その他, r.季節].join("|");
   const have = new Map(mine().map((r) => [keyOf(r), r]));
   let added = 0, dup = 0, updated = 0, odd = 0;
   const now = Date.now();
@@ -1079,7 +1091,7 @@ async function doMove() {
   const from = { ...S.axes };
   let merged = 0;
   for (const r of pk) {
-    const same = mine().find((x) => x !== r && x.和名 === r.和名 && (x.目録の番号 || "") === (r.目録の番号 || "") && comboKey(x) === toKey);
+    const same = mine().find((x) => x !== r && recId(x) === recId(r) && comboKey(x) === toKey);
     keep(r);
     if (same) {                                   // 移す先に同じ種: 個体数を足して 1 行に。備考はつなぐ
       keep(same);

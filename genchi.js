@@ -116,8 +116,19 @@ function skey(s) {
   t = t.replace(/[ 　・･\-‐—―_/／<>()（）]/g, "");
   return t.toLowerCase();
 }
-function marksOf(name) {
-  const sp = S.byName && S.byName.get(name);
+// 記録 → 種: 種ID（目録の番号）で引く。番号の無い記録（前の画面の物・手で書いた名）だけ 名から（今の目録で 1 行に決まるときだけ）
+function spOf(r) {
+  if (!S.bundle || !r) return undefined;
+  if (r.目録の番号) return S.byNum.get(r.目録の番号);
+  if (!S.nameOf1) {
+    S.nameOf1 = new Map();
+    for (const sp of S.bundle.species) if (sp[4] & S.masterBit) S.nameOf1.set(sp[0], S.nameOf1.has(sp[0]) ? null : sp);
+  }
+  return S.nameOf1.get(r.和名) || undefined;
+}
+const noQ = (r) => (r.目録の番号 ? `&no=${encodeURIComponent(r.目録の番号)}` : "");
+function marksOf(r) {
+  const sp = Array.isArray(r) ? r : spOf(r);
   const cols = (S.bundle && S.bundle.rdbCols) || [];
   const out = [];
   for (const [i, v] of (sp && sp[6]) || []) {
@@ -132,7 +143,7 @@ function marksOf(name) {
 // 画面と書き出しでは「和名【同定保留】」（入力データに出ても シノニム処理で未解決として必ず引っかかる）。確定したら印を外すだけ
 const HORYU = "【同定保留】";
 const dname = (r) => (r.和名 ? r.和名 + (r.保留 ? HORYU : "") : "");
-const recLabel0 = (r) => r.区分 === "要確認" ? "要確認" + (r.和名 ? `: ${dname(r)}?` : "") : r.和名 ? dname(r) + (marksOf(r.和名).length ? `（${marksOf(r.和名).map((m) => m.text).join("・")}）` : "") : (r.環境 ? "環境: " + r.環境.split(/[、,]/)[0] : "環境");
+const recLabel0 = (r) => r.区分 === "要確認" ? "要確認" + (r.和名 ? `: ${dname(r)}?` : "") : r.和名 ? dname(r) + (marksOf(r).length ? `（${marksOf(r).map((m) => m.text).join("・")}）` : "") : (r.環境 ? "環境: " + r.環境.split(/[、,]/)[0] : "環境");
 const recLabel = (r) => recLabel0(r) + (r.状態 ? " " + r.状態 : "");
 
 // ---------------------------------------------------------------- 距離・方向・範囲
@@ -518,7 +529,7 @@ function openPoint(p, startForm) {
       el("datalist", { id: "gps-models" }, ...["eTrex Touch", "GPSMAP", "スマホの GPS", "Geographica"].map((v) => el("option", { value: v })))));
   const ul = el("ul", { class: "recs" });
   p.recs.forEach((r, i) => {
-    const ms = marksOf(r.和名);
+    const ms = marksOf(r);
     // 並び（祝 2026-10-07）: 種名（環境の写真は環境名）・個体数・GPS のプロット No.・デジカメの画像番号・生息環境・確認された植物・メモ。書いていない項目は出さない
     const isEnv = r.区分 === "環境";
     const title = r.和名 ? dname(r) + (r.区分 === "要確認" ? "?" : "") : r.区分 === "要確認" ? "（名前は持ち帰って調べる）" : (r.環境 || "（環境）");
@@ -536,8 +547,8 @@ function openPoint(p, startForm) {
     for (const pid of (r.photos || []).slice(0, 3)) thumbImg(pid).then((im) => im && th.append(im));
     // 入力画面とのつながり（祝 2026-10-07）: 数えた種は 入力画面でその行を開く。まだなら 入力画面でも数える（入力画面の今の季節・方法・地点で。数えたら印）
     const go = r.和名 && r.区分 !== "環境" ? el("div", { class: "row", style: "margin:2px 0 0" },
-      r.数え済み ? el("a", { class: "btn sec small", href: `./index.html?find=${encodeURIComponent(dname(r))}`, onclick: (e) => { e.stopPropagation(); if (!leaveOk()) e.preventDefault(); } }, "入力画面で見る（数えた）")
-        : el("a", { class: "btn sec small", href: `./index.html?count=${encodeURIComponent(dname(r))}&n=${parseInt(r.個体数, 10) || 1}&pt=${p.id}&ri=${i}`,
+      r.数え済み ? el("a", { class: "btn sec small", href: `./index.html?find=${encodeURIComponent(dname(r))}${noQ(r)}`, onclick: (e) => { e.stopPropagation(); if (!leaveOk()) e.preventDefault(); } }, "入力画面で見る（数えた）")
+        : el("a", { class: "btn sec small", href: `./index.html?count=${encodeURIComponent(dname(r))}&n=${parseInt(r.個体数, 10) || 1}&pt=${p.id}&ri=${i}${noQ(r)}`,
           title: "入力画面の 今の季節・採集方法・地点 で数える（数えたら この記録は集計の入力データに出さない）",
           onclick: (e) => { e.stopPropagation(); if (!leaveOk()) e.preventDefault(); } }, `入力画面でも数える（${parseInt(r.個体数, 10) || 1}）`)) : null;
     // 写す: この記録を元に 同じ地点へ次の種（和名・個体数・写真は空）
@@ -691,14 +702,14 @@ function openForm(p, idx, preset) {
   const nameLabel = el("label", {}, r.区分 === "要確認" ? "和名（仮の名前でよい。○○属の一種 など。空でもよい）" : "和名");
   const hits = el("ul", { class: "hits", style: "display:none" });
   const chosen = el("div", { class: "meta" });
-  const showChosen = () => { const ms = marksOf(r.和名); chosen.textContent = r.和名 ? `→ ${dname(r)}` + (ms.length ? "　" + ms.map((m) => m.text).join("・") : "") : ""; };
+  const showChosen = () => { const ms = marksOf(r); chosen.textContent = r.和名 ? `→ ${dname(r)}` + (ms.length ? "　" + ms.map((m) => m.text).join("・") : "") : ""; };
   // 区分が重要種のときは 業務の対象の重要種だけを候補に（祝 2026-10-04。切り替えで全部からも）
   // 他県の重要種と取り違えないよう、切り替えは置かない（祝 2026-10-04「指定したものだけで」）
   const rdbNames = ((S.bundle && S.bundle.rdbCols) || []).filter((c) => c[2] !== "外来種").map((c) => c[1] || c[0]);
   const targetOnly = () => r.区分 === "重要種" && rdbNames.length > 0;
   const onlyBox = el("div", { class: "meta" }, rdbNames.length ? `候補は業務で指定した重要種だけ（${rdbNames.join("・")}）。載っていない種は「確認種」か「要確認」で` : "業務ファイルに重要種の指定がありません");
   onlyBox.style.display = r.区分 === "重要種" ? "" : "none";
-  q.oninput = () => { r.和名 = q.value.trim(); showChosen(); searchName(q.value, hits, (sp) => { r.和名 = sp[0]; q.value = sp[0]; hits.style.display = "none"; showChosen(); dirty(); }, targetOnly()); };
+  q.oninput = () => { r.和名 = q.value.trim(); r.目録の番号 = ""; showChosen(); searchName(q.value, hits, (sp) => { r.和名 = sp[0]; r.目録の番号 = sp[7] || ""; q.value = sp[0]; hits.style.display = "none"; showChosen(); dirty(); }, targetOnly()); };
   showChosen();
   nameBox.style.display = r.区分 === "環境" ? "none" : "";
   // 種名の入力画面で数えた種（📍から来た）は、書き出しの入力データ（集計）に出さない（二重に数えない）
@@ -824,7 +835,7 @@ function methodInput(r) {
   return el("span", {}, inp, dl);
 }
 // 業務の対象の重要種（調査設定「重要種」シートで ○ を付けた RL に載る種。外来種だけの印は入れない）
-const isTarget = (sp) => marksOf(sp[0]).some((m) => !m.alien);
+const isTarget = (sp) => marksOf(sp).some((m) => !m.alien);
 function searchName(raw, ul, pick, onlyTarget) {
   ul.innerHTML = "";
   if (!S.bundle || !raw.trim()) { ul.style.display = "none"; return; }
@@ -834,7 +845,7 @@ function searchName(raw, ul, pick, onlyTarget) {
     if (onlyTarget && !isTarget(sp)) continue;
     if (sp[5].startsWith(q)) pre.push(sp); else if (mid.length < 100 && sp[5].includes(q)) mid.push(sp);
   }
-  const used = (sp) => S.usage["種:" + sp[0]] || 0;
+  const used = (sp) => (S.usage["種:" + sp[7]] || 0) + (S.usage["種:" + sp[0]] || 0);   // 名の鍵は 前の画面で数えた分
   pre.sort((a, b) => used(b) - used(a));
   const list = pre.slice(0, 30).concat(mid.slice(0, Math.max(0, 30 - pre.length)));
   const oldHit = new Map();
@@ -845,8 +856,8 @@ function searchName(raw, ul, pick, onlyTarget) {
     if (list.length > 40) break;
   }
   for (const sp of list) {
-    const ms = marksOf(sp[0]);
-    ul.append(el("li", { onclick: () => { S.usage["種:" + sp[0]] = used(sp) + 1; kvSet("usage", S.usage); pick(sp); } }, sp[0],
+    const ms = marksOf(sp);
+    ul.append(el("li", { onclick: () => { S.usage["種:" + (sp[7] || sp[0])] = (S.usage["種:" + (sp[7] || sp[0])] || 0) + 1; kvSet("usage", S.usage); pick(sp); } }, sp[0],
       ...ms.map((m) => el("span", { class: "tag" + (m.alien ? " alien" : "") }, m.text)),
       el("small", {}, `${sp[2] || ""}${oldHit.has(sp) ? "　旧名 " + oldHit.get(sp) : ""}`)));
   }
@@ -868,7 +879,7 @@ async function saveForm() {
   if ((r.区分 === "重要種" || r.区分 === "確認種") && !r.和名) return toast("和名を入れてください（分からないときは「要確認」、地点・写真だけなら「環境」）");
   // 重要種は 業務で指定した RL に載る種だけ（候補に出なければ重要種ではない。祝 2026-10-04）
   if (r.区分 === "重要種" && S.bundle && (S.bundle.rdbCols || []).some((c) => c[2] !== "外来種")) {
-    const sp = S.byName && S.byName.get(r.和名);
+    const sp = spOf(r);
     if (!sp || !isTarget(sp)) return toast(`「${r.和名}」は業務で指定した重要種にありません。候補から選ぶか、区分を「確認種」「要確認」に`, 5000);
   }
   if (r.区分 !== "環境" && !(r.メモ || "").trim() && !confirm("メモが空です。このまま保存しますか？（確認の状況を書いておくと あとで役に立ちます）")) return;
@@ -1365,14 +1376,14 @@ async function exportAll() {
     const recs = p.recs.length ? p.recs : [{ 区分: "", photos: [] }];
     let k = 0;
     for (const r of recs) {
-      const sp = S.byName && S.byName.get(r.和名);
+      const sp = spOf(r);
       const phNames = [];
       for (const pid of r.photos || []) {
         const ph = await getPhoto(pid); if (!ph) continue;
         const nm = `${tag}_${pad(++k)}_${(dname(r) || r.区分 || "地点").replace(/[\\/:*?"<>|]/g, "")}${ph.種類 ? "_" + ph.種類 : ""}.jpg`;
         files.push(["写真/" + nm, new Uint8Array(await ph.blob.arrayBuffer())]); phNames.push(nm);
       }
-      const rank = marksOf(r.和名).map((m) => m.full).join("、");
+      const rank = marksOf(r).map((m) => m.full).join("、");
       rows.push([p.day, p.no, r.区分 || "", dname(r), sp ? sp[1] : "", sp ? sp[2] : "", rank, r.個体数 || "", r.状態 || "", r.方法 || "", r.メモ || "", r.環境 || "", r.植物 || "",
         +p.lat.toFixed(7), +p.lon.toFixed(7), p.acc != null ? p.acc : "", p.how + (p.moved ? "（手で直した）" : ""), hm(new Date(p.time)),
         r.季節 || "", r.調査地点 || "", p.veg || "", p.geo || "", p.geo時代 || "", w.範囲 || "", w.近く || "", phNames.join("、"), r.カメラ番号 || "", p.gps番号 || "", p.gps機種 || "", r.数え済み ? "○" : ""]);
@@ -1475,7 +1486,7 @@ async function boot() {
   const mb = await readMainBundle();
   S.bundle = mb.bundle || null; S.axes = mb.axes || {}; S.masterBit = mb.masterBit || 1;
   if (S.bundle) {
-    S.byName = new Map(S.bundle.species.map((sp) => [sp[0], sp]));
+    S.byNum = new Map(S.bundle.species.filter((sp) => sp[7]).map((sp) => [sp[7], sp]));   // 種ID → 種
     S.olds = null; setTimeout(buildOlds, 400);   // 旧名の検索キーは 地図が出てから裏で作る（切り替えを待たせない。祝 2026-10-04）
     $("#title").textContent = "現地記録　" + S.bundle.case;
   } else { S.olds = []; toast("種名の入力画面で 業務ファイル を読み込むと、和名を索引から選べます", 4000); }
@@ -1500,19 +1511,19 @@ async function boot() {
   $("#go-input").onclick = (e) => { if (!leaveOk()) e.preventDefault(); };
   // 種名の入力画面の 📍 から: その場で地点を測り、和名と区分を入れた入力欄を開く（入力画面で数えた印つき）
   if (location.hash === "#list") { history.replaceState(null, "", location.pathname); showTab("list"); }
-  const qs = new URL(location.href).searchParams, add = qs.get("add"), show = qs.get("show");
+  const qs = new URL(location.href).searchParams, add = qs.get("add"), show = qs.get("show"), no = qs.get("no") || "";
   if (show) {                                                // 入力画面の「📍地点 N」から: その種の いちばん新しい地点を開く
     history.replaceState(null, "", location.pathname);
-    const p = S.points.filter((x) => (x.recs || []).some((r) => dname(r) === show || r.和名 === show)).sort((a, b) => b.time - a.time)[0];
+    const p = S.points.filter((x) => (x.recs || []).some((r) => (no && r.目録の番号 ? r.目録の番号 === no : dname(r) === show || r.和名 === show))).sort((a, b) => b.time - a.time)[0];
     if (p) { showTab("map"); map.setView([p.lat, p.lon], Math.max(map.getZoom(), 18)); openPoint(p); } else toast(`${show} の地点は ありません`);
   }
   if (add) {
     history.replaceState(null, "", location.pathname);       // 読み直しで二度足さない
     const horyu = add.endsWith(HORYU), base = horyu ? add.slice(0, -HORYU.length) : add;   // 入力画面の「和名【同定保留】」の行から
-    const ms = marksOf(base);
+    const ms = marksOf({ 目録の番号: no, 和名: base });
     const kubun = ms.some((m) => !m.alien) ? "重要種" : "確認種";
     toast(`${add} の地点を測っています…`);
-    await newPoint({ 和名: base, 区分: kubun, 数え済み: qs.get("from") === "input", ...(horyu ? { 保留: true } : {}) });
+    await newPoint({ 和名: base, 目録の番号: no, 区分: kubun, 数え済み: qs.get("from") === "input", ...(horyu ? { 保留: true } : {}) });
   }
   window.addEventListener("beforeunload", (e) => { if (S.dirty) { e.preventDefault(); e.returnValue = ""; } });
   $("#btn-here").onclick = () => newPoint();
